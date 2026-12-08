@@ -183,17 +183,44 @@ function readFileAsBase64(file) {
 }
 
 
+// Text-like extensions the local backend reads as plain text. Keep in sync with
+// `text_exts` in local_s2s_launcher.py (which already supports these uploads).
+const TEXT_UPLOAD_EXTS = new Set([
+  ".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx",
+  ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh",
+]);
+
+/**
+ * Classify an upload the same way the backend does: image/video by MIME,
+ * text by MIME (`text/*`) or by file extension (browsers often report no MIME
+ * for .md, .py, .json, …).
+ * @param {File} file
+ * @returns {"image" | "video" | "text" | null}
+ */
+function uploadKind(file) {
+  const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  const dot = file.name.lastIndexOf(".");
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
+  if (mime.startsWith("text/") || TEXT_UPLOAD_EXTS.has(ext)) return "text";
+  return null;
+}
+
 /** @param {File} file */
 async function analyzeUpload(file) {
   if (!client || client.status === "closed" || client.status === "error") {
     setCaption("START TALKING FIRST, THEN ATTACH A FILE", "error");
     return;
   }
-  const mime = file.type || "application/octet-stream";
-  if (!mime.startsWith("image/") && !mime.startsWith("video/")) {
-    setCaption("ONLY IMAGE OR VIDEO FILES ARE SUPPORTED", "error");
+  const kind = uploadKind(file);
+  if (!kind) {
+    setCaption("ONLY IMAGE, VIDEO, OR TEXT FILES ARE SUPPORTED", "error");
     return;
   }
+  // When the browser reports no MIME type for a text-like extension, send
+  // text/plain so the backend (or any direct server) treats it as text.
+  const mime = file.type || (kind === "text" ? "text/plain" : "application/octet-stream");
 
   attachBtn.disabled = true;
 

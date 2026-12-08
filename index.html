@@ -66,7 +66,7 @@
           <button id="main-btn" disabled>
             <span id="main-btn-label">Loading…</span>
           </button>
-          <button id="attach-btn" class="icon-btn" aria-label="Attach image or video" title="Attach image or video">
+          <button id="attach-btn" class="icon-btn" aria-label="Attach image, video, or text file" title="Attach image, video, or text file">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21.44 11.05l-8.49 8.49a6 6 0 0 1-8.49-8.49l8.49-8.49a4 4 0 1 1 5.66 5.66l-8.5 8.49a2 2 0 0 1-2.82-2.83l7.78-7.78"></path>
             </svg>
@@ -79,7 +79,13 @@
               <line x1="8" y1="23" x2="16" y2="23"></line>
             </svg>
           </button>
-          <input id="upload-input" type="file" accept="image/*,video/*" hidden />
+          <!-- Keep the extension list in sync with text_exts in local_s2s_launcher.py -->
+          <input
+            id="upload-input"
+            type="file"
+            accept="image/*,video/*,text/*,.txt,.md,.py,.js,.ts,.tsx,.jsx,.json,.yaml,.yml,.csv,.html,.css,.sh"
+            hidden
+          />
         </div>
       </footer>
 
