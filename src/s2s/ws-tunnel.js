@@ -12,18 +12,19 @@ function withSid(url, sid) {
   const base =
     (typeof globalThis.location !== "undefined" && globalThis.location.href) ||
     "http://localhost/";
-  const u = new URL(url, base);
-  u.searchParams.set("sid", sid);
+  // The sid travels as a path segment (…/poll/<sid>), not a query string —
+  // some proxies mangle query-string GETs.
+  const u = new URL(url.replace(/\/+$/, "") + "/" + sid, base);
   return u;
 }
 
 export class HttpTunnelSocket {
-  /** @param {string} url Base tunnel URL (http/https), e.g. "/rt-poll". */
+  /** @param {string} url Base tunnel URL (http/https), e.g. "/api/rt/poll". */
   constructor(url) {
     this._sid = (crypto.randomUUID?.() ?? String(Math.random()).slice(2));
     this._pollUrl = withSid(url, this._sid).href;
-    this._sendUrl = this._pollUrl.replace(/\/rt-poll(\?|$)/, "/rt-send$1");
-    this._closeUrl = this._pollUrl.replace(/\/rt-poll(\?|$)/, "/rt-close$1");
+    this._sendUrl = this._pollUrl.replace(/\/poll\//, "/send/");
+    this._closeUrl = this._pollUrl.replace(/\/poll\//, "/close/");
     this._listeners = new Map();
     this._pending = Promise.resolve();
     this.readyState = HttpTunnelSocket.CONNECTING;
@@ -95,8 +96,13 @@ export class HttpTunnelSocket {
     let failures = 0;
     while (!this._closed) {
       let json;
+      // While handshaking, a hung request must fail fast (the server answers an
+      // idle poll within 25 s; once open, allow a little more than that).
+      const timeoutMs = this.readyState === HttpTunnelSocket.CONNECTING ? 8000 : 30000;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        const resp = await fetch(this._pollUrl);
+        const resp = await fetch(this._pollUrl, { signal: ctrl.signal });
         if (!resp.ok) throw new Error(`poll failed (${resp.status})`);
         json = await resp.json();
         failures = 0;
@@ -105,13 +111,15 @@ export class HttpTunnelSocket {
         failures += 1;
         // Fail fast while still handshaking so connect() can surface an error;
         // once open, transient hiccups just retry.
-        if (this.readyState === HttpTunnelSocket.CONNECTING && failures >= 5) {
+        if (this.readyState === HttpTunnelSocket.CONNECTING && failures >= 3) {
           this.readyState = HttpTunnelSocket.CLOSED;
           this._emit("error", { error: err });
           return;
         }
         await new Promise((r) => setTimeout(r, 750));
         continue;
+      } finally {
+        clearTimeout(timer);
       }
       if (this._closed) return;
       if (this.readyState === HttpTunnelSocket.CONNECTING) {

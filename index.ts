@@ -30,6 +30,12 @@ const UPSTREAM = LOAD_BALANCER_URL || SESSION_PROXY_URL;
 const UPSTREAM_WS = (Bun.env.UPSTREAM_WS ?? "").trim();
 const PORT = Number(Bun.env.PORT ?? 3000);
 
+/** One line per request so proxied traffic is observable while debugging. */
+function logReq(tag: string, req: Request) {
+  const u = new URL(req.url);
+  console.log(`[http] ${tag} ${req.method} ${u.pathname}${u.search}`);
+}
+
 /**
  * The upstream (Space proxy mode) meters anonymous users by cookie. Pass each
  * visitor's cookies through both ways so every browser keeps its own identity
@@ -48,6 +54,7 @@ function sanitizeSetCookie(sc: string): string {
 /** Forward a JSON call upstream with the visitor's cookies; relay the JSON
  *  body, status, and (re-bound) cookies back — never other upstream headers. */
 async function proxy(path: string, req: Request, init: RequestInit = {}): Promise<Response> {
+  logReq("proxy", req);
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   const cookie = req.headers.get("cookie");
@@ -137,11 +144,13 @@ const server = Bun.serve({
     "/": index,
 
     "/api/config": {
-      GET: () =>
-        Response.json({
+      GET: (req) => {
+        logReq("config", req);
+        return Response.json({
           lb: Boolean(UPSTREAM),
           allowDirect: !UPSTREAM,
-        }),
+        });
+      },
     },
 
     "/api/session": {
@@ -177,16 +186,18 @@ const server = Bun.serve({
 
     // WebSocket bridge to a local s2s realtime backend (see UPSTREAM_WS).
     "/rt": (req, server) => {
+      logReq("rt-ws", req);
       if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
       if (server.upgrade(req, { data: {} })) return;
       return new Response("WebSocket upgrade required", { status: 426 });
     },
 
     // Long-poll tunnel variant of the bridge (works through any HTTP proxy).
-    "/rt-poll": async (req) => {
+    // Sid is a path segment — some proxies mangle query-string GETs.
+    "/api/rt/poll/:sid": async (req) => {
+      logReq("tunnel-poll", req);
       if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-      const sid = new URL(req.url).searchParams.get("sid") ?? crypto.randomUUID();
-      const t = getTunnel(sid);
+      const t = getTunnel(req.params.sid);
       if (t.queue.length > 0 || t.ended) {
         return Response.json({ messages: t.queue.splice(0), ended: t.ended });
       }
@@ -204,17 +215,17 @@ const server = Bun.serve({
       });
       return Response.json(payload);
     },
-    "/rt-send": async (req) => {
-      const sid = new URL(req.url).searchParams.get("sid") ?? "";
-      const t = getTunnel(sid);
+    "/api/rt/send/:sid": async (req) => {
+      logReq("tunnel-send", req);
+      const t = getTunnel(req.params.sid);
       const text = await req.text();
       if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(text);
       else t.out.push(text);
       return Response.json({ ok: true });
     },
-    "/rt-close": (req) => {
-      const sid = new URL(req.url).searchParams.get("sid") ?? "";
-      const t = tunnels.get(sid);
+    "/api/rt/close/:sid": (req) => {
+      logReq("tunnel-close", req);
+      const t = tunnels.get(req.params.sid);
       if (t) {
         try {
           t.up?.close();
@@ -226,7 +237,7 @@ const server = Bun.serve({
           t.waiter = null;
           w({ messages: t.queue.splice(0), ended: true });
         }
-        tunnels.delete(sid);
+        tunnels.delete(req.params.sid);
       }
       return Response.json({ ok: true });
     },
