@@ -65,6 +65,7 @@ export class DemoLips {
 
   /** Begin animating for `text` (one utterance). */
   start(text) {
+    this._text = text;
     this._frames = buildVisemeTimeline(text);
     this._estimate = this._frames.reduce((a, f) => a + f.ms, 0);
     this._clock = 0;
@@ -76,15 +77,27 @@ export class DemoLips {
 
   /** Utterance finished: snap to rest and adapt the rate to real speech. */
   endUtterance() {
-    if (this.active && this._startedAt && this._estimate > 0) {
+    if (this._startedAt && this._estimate > 0) {
       const actual = Date.now() - this._startedAt;
       if (actual > 200) {
-        this._rate = Math.min(1.8, Math.max(0.6, actual / this._estimate));
+        this._rate = Math.min(1.8, Math.max(0.6, this._estimate / actual));
       }
     }
     this.active = false;
     this._frames = [];
     this._silence();
+  }
+
+  /** Re-anchor to an actual browser word boundary, when supported. */
+  syncBoundary(charIndex) {
+    if (!this._text || !Number.isInteger(charIndex) || charIndex < 0 || charIndex >= this._text.length) return;
+    const elapsed = buildVisemeTimeline(this._text.slice(0, charIndex)).reduce((sum, f) => sum + f.ms, 0);
+    this._index = 0;
+    this._clock = elapsed;
+    while (this._index < this._frames.length && this._clock >= this._frames[this._index].ms) {
+      this._clock -= this._frames[this._index++].ms;
+    }
+    this.active = this._index < this._frames.length;
   }
 
   /** Cut everything (interruption / close). */
@@ -265,6 +278,9 @@ function _speak(text) {
       } catch {
         /* ignore */
       }
+    };
+    u.onboundary = event => {
+      if (event.name === "word") _lips?.syncBoundary(event.charIndex);
     };
     u.onend = () => _lips?.endUtterance();
     u.onerror = () => _lips?.endUtterance();
