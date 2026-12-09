@@ -192,55 +192,47 @@ const server = Bun.serve({
       return new Response("WebSocket upgrade required", { status: 426 });
     },
 
-    // Long-poll tunnel variant of the bridge (works through any HTTP proxy).
-    // Sid is a path segment — some proxies mangle query-string GETs.
-    "/api/rt/poll/:sid": async (req) => {
-      logReq("tunnel-poll", req);
-      if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-      const t = getTunnel(req.params.sid);
-      if (t.queue.length > 0 || t.ended) {
+    // Fast-poll HTTP tunnel for the s2s realtime protocol — survives proxies
+    // that drop WebSocket upgrades and mishandle long-hanging or query-string
+    // requests (every request here is a short, 2-segment, query-free exchange,
+    // like any ordinary API call). GET returns immediately with whatever is
+    // queued upstream; POST sends upstream; DELETE closes.
+    "/rt/:sid": {
+      GET: (req) => {
+        logReq("tunnel-poll", req);
+        if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
+        const t = getTunnel(req.params.sid);
         return Response.json({ messages: t.queue.splice(0), ended: t.ended });
-      }
-      const payload = await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          if (t.waiter) {
-            t.waiter = null;
-            resolve({ messages: [], ended: t.ended });
+      },
+      POST: async (req) => {
+        logReq("tunnel-send", req);
+        if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
+        const t = getTunnel(req.params.sid);
+        const text = await req.text();
+        if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(text);
+        else t.out.push(text);
+        return Response.json({ ok: true });
+      },
+      DELETE: (req) => {
+        logReq("tunnel-close", req);
+        const t = tunnels.get(req.params.sid);
+        if (t) {
+          try {
+            t.up?.close();
+          } catch {
+            // already gone
           }
-        }, 25000);
-        t.waiter = (p) => {
-          clearTimeout(timer);
-          resolve(p);
-        };
-      });
-      return Response.json(payload);
-    },
-    "/api/rt/send/:sid": async (req) => {
-      logReq("tunnel-send", req);
-      const t = getTunnel(req.params.sid);
-      const text = await req.text();
-      if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(text);
-      else t.out.push(text);
-      return Response.json({ ok: true });
-    },
-    "/api/rt/close/:sid": (req) => {
-      logReq("tunnel-close", req);
-      const t = tunnels.get(req.params.sid);
-      if (t) {
-        try {
-          t.up?.close();
-        } catch {
-          // already gone
+          if (t.waiter) {
+            const w = t.waiter;
+            t.waiter = null;
+            w({ messages: t.queue.splice(0), ended: true });
+          }
+          tunnels.delete(req.params.sid);
         }
-        if (t.waiter) {
-          const w = t.waiter;
-          t.waiter = null;
-          w({ messages: t.queue.splice(0), ended: true });
-        }
-        tunnels.delete(req.params.sid);
-      }
-      return Response.json({ ok: true });
+        return Response.json({ ok: true });
+      },
     },
+
 
     // Runtime-loaded assets that must NOT go through the bundler:
     // AudioWorklet modules, the HeadAudio viseme model, and the avatar GLB.
