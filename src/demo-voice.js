@@ -50,8 +50,9 @@ export function setSpeechStartHook(fn) {
  */
 export class DemoLips {
   /** @param {(key: string, value: number) => void} setViseme */
-  constructor(setViseme) {
+  constructor(setViseme, { profileStore = null } = {}) {
     this._set = setViseme;
+    this._profileStore = profileStore;
     this.active = false;
     this._frames = []; // [{ key, ms }] timeline of viseme targets
     this._clock = 0; // ms into the timeline
@@ -68,6 +69,21 @@ export class DemoLips {
     this._boundaryCapable = false;
   }
 
+  restoreApproved() {
+    this._profileError = null;
+    try {
+      for (const record of this._profileStore?.list(this._voiceKey) ?? []) {
+        this._wordRates.set(record.word, record.rate);
+        this._wordSamples.set(record.word, [...record.samples]);
+      }
+    } catch (error) { this._profileError = String(error); }
+  }
+
+  candidateProfiles() {
+    return [...this._wordSamples].filter(([word, samples]) => samples.length >= 2 && word.length <= 64)
+      .map(([word, samples]) => ({ word, samples: [...samples], rate: this._wordRates.get(word) ?? 1 }));
+  }
+
   /** Begin animating for `text` (one utterance). */
   start(text, voiceKey = "") {
     if (voiceKey !== this._voiceKey) {
@@ -76,6 +92,7 @@ export class DemoLips {
       this._boundaryCapable = false;
       this._baseRate = 1;
       this._voiceKey = voiceKey;
+      this.restoreApproved();
     }
     this._rate = this._boundaryCapable ? 1 : this._baseRate;
     this._lastBoundary = null;
@@ -195,6 +212,7 @@ export class DemoLips {
     this._baseRate = 1;
     this._wordRates.clear();
     this._wordSamples.clear();
+    this._voiceKey = ""; // Next utterance restores approved timing, never unapproved history.
     this._boundaryCapable = false;
     this._gatePosition = null;
     this._holding = false;

@@ -102,6 +102,22 @@
             <select id="demo-voice"></select>
             <small id="demo-voice-note">Browser voices are separate from backend voices above.</small>
           </label>
+          <fieldset id="lip-learning">
+            <legend>Approved lip-sync learning</legend>
+            <p>Learning is temporary until you approve specific words. Saved profiles stay in this browser, for this voice only.</p>
+            <button type="button" id="lip-refresh">Review current learning</button>
+            <label>Words to review (select one or more)
+              <select id="lip-words" multiple size="5"></select>
+            </label>
+            <pre id="lip-evidence" style="white-space:pre-wrap;max-height:160px;overflow:auto"></pre>
+            <label>What improved, and why should this timing be kept?
+              <textarea id="lip-reason" rows="2" maxlength="1000" placeholder="For example: paper’s lip closure now matches the P sound more closely."></textarea>
+            </label>
+            <button type="button" id="lip-approve">Confirm improvement &amp; save selected words</button>
+            <button type="button" id="lip-forget">Forget selected saved words</button>
+            <button type="button" id="lip-export">Download approved profiles backup</button>
+            <p id="lip-save-status" role="status" aria-live="polite"></p>
+          </fieldset>
           <label class="check-row">
             <input type="checkbox" id="subtitles-toggle" />
             Show subtitles while she speaks

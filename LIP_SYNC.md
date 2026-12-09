@@ -19,8 +19,9 @@ field is retained raw in diagnostics, never used for calibration.
 - Require two observations before changing a word's speed. Use a median,
   confidence-weighted blend toward baseline and at most 0.08 change per update.
 - After three observations, reject a ratio more than 35% from the median.
-- Never transfer learned word speed to unrelated words. Voice changes reset
-  history; disconnect/stop resets history too. No cross-reload persistence.
+- Never transfer learned word speed to unrelated words. Voice changes and
+  disconnect/stop discard unapproved working history; approved timing for the
+  actual voice is restored when the next utterance begins.
 
 When word events are available, don't advance into the next word before its
 boundary: rest the mouth at that point. Waiting is capped at 240 ms, after
@@ -58,3 +59,42 @@ controller behavior; it does not reproduce or assess recorded audio.
 
 Other suites: test-word-calibration, test-lip-timing, test-speech-diagnostics,
 test-pronunciation, test-viseme-shapes, test-demo-voices, test-gate and test-dom.
+
+## Approval-only persistence
+
+Settings → Approved lip-sync learning offers a review snapshot of eligible words
+(at least two accepted observations for the current actual browser voice).
+Select specific words, inspect their rates and observation ratios, describe what
+visibly improved, then use **Confirm improvement & save selected words**.
+
+Saving is immediate on confirmation, not a periodic background write. Waiting
+for a timer adds no value once approval is explicit and risks losing approved
+work. Continuing automatic learning remains temporary; it cannot overwrite a
+saved approval without another confirmation. The saved snapshot is the one
+reviewed, even if speech produces new observations while the dialog is open.
+
+Each saved word records what (word/voice/rate), how (method version and up to five
+measured timing ratios), and why (your required explanation), with approval time
+and revision. This is an audit record of measurements and your judgment, not
+proof of causation and not a model learning to understand your explanation.
+
+Profiles use versioned localStorage on this browser/origin. They survive refresh
+and disconnect; they do not sync to other devices, browsers or preview URLs,
+and clearing site data/private browsing may remove them. They contain selected
+words and feedback notes but no audio. Up to 16 voices and 256 words per voice
+are supported. Blocked/quota/corrupt storage is reported rather than silently
+claiming success; speech can still run using baseline timing.
+
+Use **Forget selected saved words** to remove both the saved records and those
+live word candidates. Future speech may learn new candidates. Use **Download
+approved profiles backup** to export only approved records and notes as JSON.
+This export is a backup/audit file; an import UI is not currently provided.
+Replacing an approval increments its revision but does not keep prior snapshots.
+
+One-time migration caveat: tabs running code from before this feature have no
+approval/export UI. Installing new code does not retroactively write their
+in-memory observations to storage. Do not imply existing unsaved history has
+already been preserved.
+
+Persistence tests: `node demo/tests/test-lip-profiles.mjs` and
+`node demo/tests/test-lip-profile-ui.mjs` (the latter requires jsdom).

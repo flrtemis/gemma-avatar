@@ -333,6 +333,8 @@ body {
 /* ── Settings dialog ────────────────────────────────────────────────── */
 
 #settings {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
   width: min(440px, calc(100vw - 40px));
   padding: 22px;
   border: 1px solid var(--border-strong);
@@ -441,3 +443,8 @@ button:focus-visible {
     font-size: 14px;
   }
 }
+
+#lip-learning { margin: 12px 0; border: 1px solid var(--border-strong); border-radius: 8px; padding: 12px; min-width: 0; }
+#lip-learning p, #lip-evidence { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+#lip-learning button { display: block; margin: 8px 0; width: 100%; white-space: normal; }
+#lip-words { min-height: 110px; }

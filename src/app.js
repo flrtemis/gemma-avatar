@@ -17,6 +17,7 @@
 /** @typedef {any} AudioContext */
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
+import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
 
@@ -592,6 +593,86 @@ function captureShot(auto = false) {
 
 shotBtn.addEventListener("click", () => captureShot(false));
 
+const lipProfileStore = new LipProfileStore(localStorage);
+let learningLips = null;
+let reviewedLipVoice = "";
+let reviewedLipCandidates = new Map();
+const lipWords = document.querySelector("#lip-words");
+const lipEvidence = document.querySelector("#lip-evidence");
+const lipSaveStatus = document.querySelector("#lip-save-status");
+function selectedLipWords() { return [...lipWords.selectedOptions].map(o => o.value); }
+function showLipEvidence() {
+  try {
+    const saved = new Map(lipProfileStore.list(reviewedLipVoice).map(r => [r.word, r]));
+    lipEvidence.textContent = selectedLipWords().map(word => {
+      const candidate = reviewedLipCandidates.get(word);
+      const approved = saved.get(word);
+      return `${word}: ${candidate ? `candidate speed ×${candidate.rate.toFixed(3)}, ${candidate.samples.length} observations; ratios ${candidate.samples.map(n => n.toFixed(3)).join(", ")}` : "no candidate for this voice"}`
+        + (approved ? `\nSaved revision ${approved.revision}, ${approved.approvedAt}, speed ×${approved.rate.toFixed(3)}\nHow: ${approved.method}\nWhy: ${approved.why}` : "\nNot saved");
+    }).join("\n\n");
+  } catch (error) { lipSaveStatus.textContent = `Cannot read saved learning: ${error}`; }
+}
+function reviewLipLearning() {
+  const actual = chooseDemoVoice(window.speechSynthesis?.getVoices() ?? [], preferredDemoVoice);
+  reviewedLipVoice = actual?.voiceURI ?? "";
+  reviewedLipCandidates = new Map((learningLips?._voiceKey === reviewedLipVoice ? learningLips.candidateProfiles() : []).map(r => [r.word, r]));
+  lipWords.replaceChildren();
+  try {
+    const saved = lipProfileStore.list(reviewedLipVoice);
+    const words = [...new Set([...reviewedLipCandidates.keys(), ...saved.map(r => r.word)])].sort();
+    for (const word of words) {
+      const candidate = reviewedLipCandidates.get(word);
+      lipWords.append(new Option(`${word}${candidate ? ` · ×${candidate.rate.toFixed(3)} · ${candidate.samples.length} observations` : ""}${saved.some(r => r.word === word) ? " · saved" : " · unsaved"}`, word));
+    }
+    lipSaveStatus.textContent = learningLips?._profileError
+      ? `Saved learning could not be restored: ${learningLips._profileError}`
+      : `${saved.length} approved words for this voice. ${reviewedLipCandidates.size} reviewable candidates. Select words to see evidence. Nothing is saved without confirmation.`;
+  } catch (error) { lipSaveStatus.textContent = `Cannot read saved learning: ${error}`; }
+  lipEvidence.textContent = "";
+}
+lipWords.addEventListener("change", showLipEvidence);
+document.querySelector("#lip-refresh").addEventListener("click", reviewLipLearning);
+document.querySelector("#lip-approve").addEventListener("click", () => {
+  try {
+    const selected = selectedLipWords();
+    const snapshots = selected.map(word => {
+      const snapshot = reviewedLipCandidates.get(word);
+      if (!snapshot) throw new Error(`No reviewable candidate for ${word}`);
+      return snapshot;
+    });
+    lipProfileStore.approve(reviewedLipVoice, snapshots, document.querySelector("#lip-reason").value);
+    reviewLipLearning();
+    lipSaveStatus.textContent = `Saved your approved snapshots for: ${selected.join(", ")}. Later learning needs a new confirmation.`;
+    document.querySelector("#lip-reason").value = "";
+  } catch (error) { lipSaveStatus.textContent = `Not saved: ${error}`; }
+});
+document.querySelector("#lip-forget").addEventListener("click", () => {
+  try {
+    const selected = selectedLipWords();
+    if (!selected.length) throw new Error("Select saved words to forget");
+    lipProfileStore.remove(reviewedLipVoice, selected);
+    // Also discard the matching live candidates so they cannot masquerade as restored approvals.
+    if (learningLips?._voiceKey === reviewedLipVoice) for (const word of selected) {
+      learningLips._wordRates.delete(word); learningLips._wordSamples.delete(word);
+    }
+    reviewLipLearning();
+    lipSaveStatus.textContent = `Forgot saved timing for: ${selected.join(", ")}. Future use can learn new candidates.`;
+  } catch (error) { lipSaveStatus.textContent = `Could not forget learning: ${error}`; }
+});
+
+document.querySelector("#lip-export").addEventListener("click", () => {
+  try {
+    const profiles = lipProfileStore.read();
+    const blob = new Blob([JSON.stringify({ version: 1, profiles }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = "approved-lip-timing.json";
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    lipSaveStatus.textContent = "Downloaded approved profiles only, including your notes. No unapproved observations included.";
+  } catch (error) { lipSaveStatus.textContent = `Could not export profiles: ${error}`; }
+});
+
 const demoVoiceSelect = document.querySelector("#demo-voice");
 const demoVoiceNote = document.querySelector("#demo-voice-note");
 const RECOMMENDED_DEMO_VOICE = "Microsoft Ava Multilingual Online (Natural) - English (United States)";
@@ -617,12 +698,14 @@ demoVoiceSelect.addEventListener("change", () => {
   localStorage.setItem("avatar.demoVoice", preferredDemoVoice);
   setDemoVoice(preferredDemoVoice);
   refreshDemoVoices();
+  reviewLipLearning();
 });
 window.speechSynthesis?.addEventListener("voiceschanged", refreshDemoVoices);
 refreshDemoVoices();
 
 settingsBtn.addEventListener("click", () => {
   refreshDemoVoices();
+  reviewLipLearning();
   inputVoice.value = settings.voice;
   inputInstructions.value = settings.instructions;
   inputDirectUrl.value = settings.directUrl;
@@ -676,7 +759,8 @@ async function boot() {
   // Demo lip-sync engine: drives the mouth from the words the browser voice
   // is speaking (speechSynthesis audio cannot feed HeadAudio through the
   // Web Audio graph, so the visemes are computed from text instead).
-  const demoLips = new DemoLips((k, v) => stage.writeViseme(k, v));
+  const demoLips = new DemoLips((k, v) => stage.writeViseme(k, v), { profileStore: lipProfileStore });
+  learningLips = demoLips;
   stage.attachDemoLips(demoLips);
   setDemoLips(demoLips);
   // Auto-screenshot mid-speech (throttled) so the agent can see the mouth
