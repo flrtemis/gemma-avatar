@@ -25,6 +25,9 @@ import index from "./index.html";
 const LOAD_BALANCER_URL = (Bun.env.LOAD_BALANCER_URL ?? "").trim().replace(/\/$/, "");
 const SESSION_PROXY_URL = (Bun.env.SESSION_PROXY_URL ?? "").trim().replace(/\/$/, "");
 const UPSTREAM = LOAD_BALANCER_URL || SESSION_PROXY_URL;
+/** Optional WebSocket upstream bridged at /rt (e.g. ws://127.0.0.1:8765/v1/realtime),
+ *  so a browser reaching this server over https/wss can talk to a local s2s backend. */
+const UPSTREAM_WS = (Bun.env.UPSTREAM_WS ?? "").trim();
 const PORT = Number(Bun.env.PORT ?? 3000);
 
 /**
@@ -49,6 +52,22 @@ async function proxy(path: string, req: Request, init: RequestInit = {}): Promis
   headers.set("Content-Type", "application/json");
   const cookie = req.headers.get("cookie");
   if (cookie) headers.set("Cookie", cookie);
+  // Let the upstream build externally-reachable URLs (e.g. a connect_url) from
+  // the origin the browser actually used, not our internal hop.
+  const origin = req.headers.get("origin") ?? "";
+  let host = req.headers.get("host") ?? "";
+  let proto = "http";
+  try {
+    if (origin) {
+      const u = new URL(origin);
+      host = u.host || host;
+      proto = u.protocol.replace(":", "");
+    }
+  } catch {
+    // keep host/proto defaults
+  }
+  if (host) headers.set("X-Forwarded-Host", host);
+  headers.set("X-Forwarded-Proto", proto);
   const resp = await fetch(`${UPSTREAM}${path}`, { ...init, headers });
   const body = await resp.text();
   const out = new Response(body, {
@@ -112,11 +131,48 @@ const server = Bun.serve({
       },
     },
 
+    // WebSocket bridge to a local s2s realtime backend (see UPSTREAM_WS).
+    "/rt": (req, server) => {
+      if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
+      if (server.upgrade(req, { data: {} })) return;
+      return new Response("WebSocket upgrade required", { status: 426 });
+    },
+
     // Runtime-loaded assets that must NOT go through the bundler:
     // AudioWorklet modules, the HeadAudio viseme model, and the avatar GLB.
     "/worklets/:name": (req) => staticFile("worklets", req.params.name),
     "/vendor/:name": (req) => staticFile("vendor", req.params.name),
     "/avatars/:name": (req) => staticFile("avatars", req.params.name),
+  },
+
+  websocket: {
+    open: (ws) => {
+      // Dial the upstream s2s backend and bridge frames both ways.
+      const up = new WebSocket(UPSTREAM_WS);
+      up.binaryType = "arraybuffer";
+      ws.data.up = up;
+      ws.data.pending = [];
+      up.addEventListener("open", () => {
+        for (const m of ws.data.pending ?? []) up.send(typeof m === "string" ? m : new TextDecoder().decode(m));
+        ws.data.pending = [];
+      });
+      up.addEventListener("message", (e) => ws.send(e.data));
+      up.addEventListener("close", () => ws.close());
+      up.addEventListener("error", () => ws.close());
+    },
+    message: (ws, msg) => {
+      const up = /** @type {WebSocket} */ (ws.data.up);
+      if (!up) return;
+      if (up.readyState === WebSocket.OPEN) up.send(typeof msg === "string" ? msg : new TextDecoder().decode(msg));
+      else (ws.data.pending ??= []).push(msg);
+    },
+    close: (ws) => {
+      try {
+        /** @type {WebSocket} */ (ws.data.up)?.close();
+      } catch {
+        // already gone
+      }
+    },
   },
 
   development:

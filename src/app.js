@@ -335,8 +335,16 @@ async function startSession() {
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
     } catch {
-      setCaption("MIC BLOCKED, ALLOW IT IN THE BROWSER AND RETRY", "error");
-      return;
+      // Mic unavailable (denied permission or an embedded preview without mic
+      // access): fall back to a silent synthetic stream so the session can
+      // still run — same trick as the ?fakemic dev hook above.
+      const ctx = /** @type {AudioContext} */ (stage.audioCtx);
+      if (!ctx) {
+        setCaption("AVATAR AUDIO NOT READY YET, TAP TO RETRY", "error");
+        return;
+      }
+      micStream = ctx.createMediaStreamDestination().stream;
+      setCaption("MIC UNAVAILABLE — USING SILENT DEMO MIC", "live");
     }
   }
 
