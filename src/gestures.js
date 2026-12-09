@@ -33,6 +33,9 @@ export function mountGestureControls({ root, toggle, stage, report = () => {} })
   const status = root.querySelector('[data-gesture-status]');
   const duration = root.querySelector('[data-gesture-duration]');
   const mirrored = root.querySelector('[data-gesture-mirror]');
+  root.querySelector('[data-body-inspect]').addEventListener('click', () => {
+    root.querySelector('[data-body-state]').textContent = JSON.stringify(stage.getBodyState(), null, 2);
+  });
   for (const gesture of GESTURE_CATALOG) {
     const button = root.ownerDocument.createElement('button');
     button.type = 'button'; button.textContent = `${gesture.kind === 'authored' ? 'New · ' : ''}${gesture.label}`; button.title = gesture.description;

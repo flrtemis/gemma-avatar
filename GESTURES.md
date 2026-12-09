@@ -69,3 +69,26 @@ motions through the real engine's playGesture/animFactory and quaternion pose
 conversion, checking duration, mirror flags, release, replacement and stop.
 `node demo/tests/test-gestures.mjs` (requires jsdom), existing gate,
 DOM, lip-controller and capture-routing tests, and the production Bun build.
+
+## Engine body feedback (first closed-loop step)
+
+The backend now has `get_avatar_state`, a read-only JSON tool. The same snapshot
+is available under Gesture studio → Body feedback → Read current state. Refresh
+explicitly during a long gesture and after stopping to compare. No polling,
+automatic model calls, speech or image/audio capture is added.
+
+The snapshot reads rig availability, actual hand-pose activity, gesture-tagged
+animation count and engine framing. Last accepted gesture request is historical,
+not a claim that its motion is currently running. Snapshots carry a UTC timestamp.
+Inactive does **not** mean completed: completion versus interruption cannot be
+reliably distinguished by this snapshot implementation and is explicitly marked
+as not inferred. State changes outside the studio are included in active flags,
+but may not have an associated request record. Facial-expression and mood state
+are not tracked by the gesture flags.
+
+This is engine telemetry, not visual observation, audio observation or subjective
+experience. No screenshots or sound samples are passed to the LLM. Default new
+session instructions explain these limits instead of requiring concealment of
+avatar control. Previously saved custom instructions are not overwritten.
+A connected backend must support tool calls to query this; the silent mock does
+not become a perceiving model. End-to-end local-model usage remains unverified.

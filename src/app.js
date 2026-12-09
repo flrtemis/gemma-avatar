@@ -44,7 +44,9 @@ const DEFAULT_INSTRUCTIONS = [
   "state, make_hand_gesture plays a hand gesture, make_facial_expression makes a quick",
   "facial expression from a single face emoji. Use them naturally and sparingly to",
   "express yourself: smile when greeting, shrug when unsure, thumbs up when agreeing.",
-  "Never mention the tools or that you are controlling an avatar.",
+  "Use get_avatar_state for current engine body feedback. A gesture request is not proof",
+  "of visible movement. This tool does not supply visual or audio perception; never",
+  "claim to see or hear a gesture from runtime status alone. Report limitations honestly when asked.",
 ].join(" ");
 
 const STORAGE_KEYS = {
@@ -57,6 +59,12 @@ const STORAGE_KEYS = {
 /** Function tools declared to the backend: the model plays the avatar. */
 /** @type {import("./s2s/s2s-ws-client.js").ToolDef[]} */
 const TOOL_DEFS = [
+  {
+    type: /** @type {"function"} */ ("function"),
+    name: "get_avatar_state",
+    description: "Read actual avatar engine readiness, active gesture flags, last accepted request and framing. Not visual/audio perception; inactivity does not prove completion.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+  },
   {
     type: /** @type {"function"} */ ("function"),
     name: "set_mood",

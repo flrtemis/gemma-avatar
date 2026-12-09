@@ -1,3 +1,4 @@
+import { readBodyState } from "./body-feedback.js";
 // @ts-nocheck
 /**
  * The avatar stage: a TalkingHead 3D avatar with real-time audio-driven
@@ -215,7 +216,13 @@ export class AvatarStage {
   }
 
   /** Shared by direct preview controls and backend tools. Never synthesizes speech. */
-  playGesture(id, options = {}) { return performGesture(this.head, id, options); }
+  playGesture(id, options = {}) {
+    const result = performGesture(this.head, id, options);
+    this.lastGestureRequest = { id, duration: options.duration ?? 2.5, mirror: options.mirror ?? false, acceptedAt: new Date().toISOString() };
+    return result;
+  }
+
+  getBodyState() { return readBodyState(this.head, this.lastGestureRequest); }
 
   /**
    * Execute an avatar-control tool called by the model.
@@ -224,6 +231,7 @@ export class AvatarStage {
    *   isn't an avatar tool.
    */
   runTool(name, args) {
+    if (name === "get_avatar_state") return JSON.stringify(this.getBodyState());
     const head = this.head;
     if (!head) return null;
     if (name === "set_mood") {

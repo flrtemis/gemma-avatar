@@ -61,6 +61,10 @@
         <div class="gesture-grid" data-gesture-list></div>
         <label>Framing <select data-gesture-view aria-label="Avatar framing"><option value="upper">Upper body</option><option value="full">Full body</option></select></label>
         <button type="button" data-gesture-stop>Stop gesture</button>
+        <details><summary>Body feedback · engine only</summary>
+          <button type="button" data-body-inspect>Read current state</button>
+          <pre data-body-state style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px">No snapshot requested. This is not camera or audio perception.</pre>
+        </details>
         <p data-gesture-status role="status" aria-live="polite">Choose a gesture. Hand visibility depends on framing.</p>
       </section>
 
