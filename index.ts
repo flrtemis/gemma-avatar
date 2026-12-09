@@ -81,6 +81,50 @@ async function proxy(path: string, req: Request, init: RequestInit = {}): Promis
   return out;
 }
 
+/**
+ * Long-poll HTTP tunnel (survives proxies that drop WebSocket upgrades):
+ * GET /rt-poll?sid=… hangs until a server message arrives (≤25 s), POST
+ * /rt-send?sid=… forwards one client message upstream. Same upstream as /rt.
+ */
+const tunnels = new Map();
+
+function getTunnel(sid: string) {
+  let t = tunnels.get(sid);
+  if (t) return t;
+  t = { up: null, queue: [], out: [], ended: false, waiter: null };
+  tunnels.set(sid, t);
+  const up = new WebSocket(UPSTREAM_WS);
+  up.binaryType = "arraybuffer";
+  t.up = up;
+  up.addEventListener("open", () => {
+    for (const m of t.out) up.send(m);
+    t.out = [];
+  });
+  up.addEventListener("message", (e) => {
+    const msg = typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data);
+    if (t.waiter) {
+      const w = t.waiter;
+      t.waiter = null;
+      w({ messages: [msg], ended: false });
+    } else {
+      t.queue.push(msg);
+    }
+  });
+  up.addEventListener("close", () => {
+    t.ended = true;
+    if (t.waiter) {
+      const w = t.waiter;
+      t.waiter = null;
+      w({ messages: t.queue.splice(0), ended: true });
+    }
+    tunnels.delete(sid);
+  });
+  up.addEventListener("error", () => {
+    // close follows; the poller observes `ended`
+  });
+  return t;
+}
+
 function staticFile(dir: string, name: string): Response {
   // Route params never contain "/", so `name` is a single path segment.
   const file = Bun.file(`${import.meta.dir}/public/${dir}/${name}`);
@@ -136,6 +180,55 @@ const server = Bun.serve({
       if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
       if (server.upgrade(req, { data: {} })) return;
       return new Response("WebSocket upgrade required", { status: 426 });
+    },
+
+    // Long-poll tunnel variant of the bridge (works through any HTTP proxy).
+    "/rt-poll": async (req) => {
+      if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
+      const sid = new URL(req.url).searchParams.get("sid") ?? crypto.randomUUID();
+      const t = getTunnel(sid);
+      if (t.queue.length > 0 || t.ended) {
+        return Response.json({ messages: t.queue.splice(0), ended: t.ended });
+      }
+      const payload = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (t.waiter) {
+            t.waiter = null;
+            resolve({ messages: [], ended: t.ended });
+          }
+        }, 25000);
+        t.waiter = (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        };
+      });
+      return Response.json(payload);
+    },
+    "/rt-send": async (req) => {
+      const sid = new URL(req.url).searchParams.get("sid") ?? "";
+      const t = getTunnel(sid);
+      const text = await req.text();
+      if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(text);
+      else t.out.push(text);
+      return Response.json({ ok: true });
+    },
+    "/rt-close": (req) => {
+      const sid = new URL(req.url).searchParams.get("sid") ?? "";
+      const t = tunnels.get(sid);
+      if (t) {
+        try {
+          t.up?.close();
+        } catch {
+          // already gone
+        }
+        if (t.waiter) {
+          const w = t.waiter;
+          t.waiter = null;
+          w({ messages: t.queue.splice(0), ended: true });
+        }
+        tunnels.delete(sid);
+      }
+      return Response.json({ ok: true });
     },
 
     // Runtime-loaded assets that must NOT go through the bundler:

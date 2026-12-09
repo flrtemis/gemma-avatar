@@ -104,6 +104,7 @@ import {
   extractResponseTranscript,
   trimTrailingSlash,
 } from "./codec.js";
+import { HttpTunnelSocket } from "./ws-tunnel.js";
 
 /** Build an Error carrying a `code` (and optional extra fields) so callers can
  *  branch on the failure kind: "limit" | "queue-full" | "queue-expired" | "aborted".
@@ -538,7 +539,12 @@ export class S2sWsRealtimeClient extends EventTarget {
   /** @returns {Promise<void>} */
   _openWebSocket(connectUrl) {
     return new Promise((/** @type {(value?: void) => void} */ resolve, reject) => {
-      const ws = new WebSocket(connectUrl);
+      // ws(s):// dials a real WebSocket. An http(s):// URL rides the long-poll
+      // HTTP tunnel instead — for proxies that drop WebSocket upgrades (the
+      // app-level protocol is identical either way).
+      const ws = /^wss?:/i.test(connectUrl)
+        ? new WebSocket(connectUrl)
+        : new HttpTunnelSocket(connectUrl);
       ws.binaryType = "arraybuffer";
       this._ws = ws;
 
