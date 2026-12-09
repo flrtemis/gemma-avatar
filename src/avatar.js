@@ -52,6 +52,7 @@ export class AvatarStage {
     this._headaudio = null;
     /** @type {any | null} Demo lip driver (browser-spoken voice mode). */
     this._demoLips = null;
+    this._captureLipSource = null;
     this._lastSpeechEnded = 0;
   }
 
@@ -110,13 +111,13 @@ export class AvatarStage {
     // When the demo lip engine is active (browser-spoken voice mode) it owns
     // the mouth — HeadAudio's input would be silence there anyway.
     headaudio.onvalue = (key, value) => {
-      if (this._demoLips?.active) return;
+      if (!this._captureLipSource && this._demoLips?.active) return;
       const mt = head.mtAvatar?.[key];
       if (mt) Object.assign(mt, { newvalue: value, needsUpdate: true });
     };
     head.opt.update = (dt) => {
       headaudio.update(dt);
-      this._demoLips?.update(dt);
+      if (!this._captureLipSource) this._demoLips?.update(dt);
     };
 
     // Utterance boundaries: after a real pause, re-engage the user — eye
@@ -132,6 +133,30 @@ export class AvatarStage {
     };
 
     this._headaudio = headaudio;
+  }
+
+  /** Verified tab-audio analysis only: never connect captured audio to speakers. */
+  attachCapturedLipAudio(source) {
+    if (!this._headaudio || this._captureLipSource) throw new Error("Audio mouth detector not ready or already attached");
+    this.head.audioSpeechGainNode.disconnect(this._headaudio);
+    try {
+      source.connect(this._headaudio); // HeadAudio has zero outputs: no echo path.
+      this._captureLipSource = source;
+      this._demoLips?._silence();
+    } catch (error) {
+      this.head.audioSpeechGainNode.connect(this._headaudio);
+      throw error;
+    }
+  }
+
+  detachCapturedLipAudio() {
+    if (!this._captureLipSource) return;
+    try { this._captureLipSource.disconnect(this._headaudio); } catch { /* ended source */ }
+    this._captureLipSource = null;
+    this.head.audioSpeechGainNode.connect(this._headaudio);
+    this._headaudio.visemeActive = -1;
+    this._headaudio.visemeAlphas.fill(0);
+    for (const key of this._headaudio.visemeNames) this.writeViseme(key, 0);
   }
 
   /** The shared AudioContext everything (mic, playback, lip-sync) runs on. */

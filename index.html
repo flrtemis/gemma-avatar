@@ -102,6 +102,15 @@
             <select id="demo-voice"></select>
             <small id="demo-voice-note">Browser voices are separate from backend voices above.</small>
           </label>
+          <fieldset id="tab-audio-experiment">
+            <legend>Optional local tab-audio experiment</legend>
+            <p>Select this exact preview tab and enable tab audio. No microphone, audio files or audio uploads. The browser also grants a video track for source verification; this experiment never reads or renders its pixels.</p>
+            <a id="capture-open-tab" target="_blank" rel="noopener">Open preview in its own tab</a>
+            <button type="button" id="capture-start">Choose preview tab &amp; check audio</button>
+            <button type="button" id="capture-use" disabled>Try audio-driven mouth shapes</button>
+            <button type="button" id="capture-stop" disabled>Stop local capture</button>
+            <p id="capture-status" role="status" aria-live="polite">Off. Capture requires a fresh explicit browser permission.</p>
+          </fieldset>
           <fieldset id="lip-learning">
             <legend>Approved lip-sync learning</legend>
             <p>Learning is temporary until you approve specific words. Saved profiles stay in this browser, for this voice only.</p>

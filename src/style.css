@@ -448,3 +448,8 @@ button:focus-visible {
 #lip-learning p, #lip-evidence { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 #lip-learning button { display: block; margin: 8px 0; width: 100%; white-space: normal; }
 #lip-words { min-height: 110px; }
+
+#tab-audio-experiment { margin: 12px 0; border: 1px solid var(--border-strong); border-radius: 8px; padding: 12px; min-width: 0; }
+#tab-audio-experiment p { font-size: 12px; line-height: 1.5; }
+#tab-audio-experiment button { display: block; width: 100%; margin: 8px 0; white-space: normal; }
+#capture-open-tab { color: inherit; text-decoration: underline; }

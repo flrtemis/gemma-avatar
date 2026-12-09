@@ -9,8 +9,8 @@ const snippet = script.slice(script.indexOf('const lipProfileStore ='), script.i
 const voice = { voiceURI: 'ava' };
 let candidate = { word: 'baby', rate: 1.03, samples: [1.1, 1.2] };
 const fakeLips = { _voiceKey: 'ava', candidateProfiles: () => structuredClone([candidate]), _wordRates: new Map(), _wordSamples: new Map() };
-const ui = new Function('LipProfileStore', 'localStorage', 'document', 'window', 'Option', 'chooseDemoVoice', 'preferredDemoVoice', snippet + '\nreturn { setLips(lips) { learningLips = lips; }, reviewLipLearning, store: lipProfileStore };')(
-  LipProfileStore, window.localStorage, window.document, window, window.Option, () => voice, 'ava'
+const ui = new Function('LipProfileStore', 'localStorage', 'document', 'window', 'Option', 'chooseDemoVoice', 'preferredDemoVoice', 'tabAudioExperiment', snippet + '\nreturn { setLips(lips) { learningLips = lips; }, reviewLipLearning, store: lipProfileStore };')(
+  LipProfileStore, window.localStorage, window.document, window, window.Option, () => voice, 'ava', { attached: false }
 );
 ui.setLips(fakeLips);
 ui.reviewLipLearning();

@@ -17,6 +17,7 @@
 /** @typedef {any} AudioContext */
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
+import { TabAudioExperiment } from "./tab-audio-experiment.js";
 import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
@@ -425,7 +426,11 @@ async function startSession() {
   c.addEventListener("server-error", (e) =>
     trace("server-error", { error: String(/** @type {CustomEvent} */ (e).detail.error) }));
 
-  c.addEventListener("status", (e) => onStatus(/** @type {CustomEvent} */ (e).detail.status));
+  c.addEventListener("status", (e) => {
+    const status = /** @type {CustomEvent} */ (e).detail.status;
+    onStatus(status);
+    if (status === "closed" || status === "error") tabAudioExperiment.stop();
+  });
 
   c.addEventListener("queue", (e) => {
     const { position } = /** @type {CustomEvent} */ (e).detail;
@@ -593,6 +598,40 @@ function captureShot(auto = false) {
 
 shotBtn.addEventListener("click", () => captureShot(false));
 
+const captureStart = document.querySelector("#capture-start");
+const captureUse = document.querySelector("#capture-use");
+const captureStop = document.querySelector("#capture-stop");
+const captureStatus = document.querySelector("#capture-status");
+document.querySelector("#capture-open-tab").href = location.href;
+const tabAudioExperiment = new TabAudioExperiment({
+  attachAudio: source => {
+    stage.attachCapturedLipAudio(source);
+    document.querySelector("#lip-approve").disabled = true;
+  },
+  detachAudio: () => {
+    stage.detachCapturedLipAudio();
+    document.querySelector("#lip-approve").disabled = false;
+  },
+  onStatus: message => {
+    captureStatus.textContent = message;
+    captureUse.disabled = !tabAudioExperiment.signalSeen || tabAudioExperiment.attached;
+    captureStop.disabled = !tabAudioExperiment.stream && !tabAudioExperiment.requesting;
+  },
+  onStop: () => { captureUse.disabled = true; captureStop.disabled = true; },
+});
+captureStart.addEventListener("click", async () => {
+  captureStart.disabled = true; captureStop.disabled = false;
+  try { await tabAudioExperiment.start(stage.audioCtx); }
+  catch (error) { captureStatus.textContent = error.message; }
+  finally { captureStart.disabled = false; captureStop.disabled = !tabAudioExperiment.stream; }
+});
+captureUse.addEventListener("click", () => {
+  try { tabAudioExperiment.useAudio(); captureUse.disabled = true; }
+  catch (error) { captureStatus.textContent = error.message; }
+});
+captureStop.addEventListener("click", () => tabAudioExperiment.stop());
+window.addEventListener("pagehide", () => tabAudioExperiment.stop());
+
 const lipProfileStore = new LipProfileStore(localStorage);
 let learningLips = null;
 let reviewedLipVoice = "";
@@ -634,6 +673,7 @@ lipWords.addEventListener("change", showLipEvidence);
 document.querySelector("#lip-refresh").addEventListener("click", reviewLipLearning);
 document.querySelector("#lip-approve").addEventListener("click", () => {
   try {
+    if (tabAudioExperiment.attached) throw new Error("Stop the audio-driven experiment before approving text-timing profiles");
     const selected = selectedLipWords();
     const snapshots = selected.map(word => {
       const snapshot = reviewedLipCandidates.get(word);
