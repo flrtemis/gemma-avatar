@@ -18,6 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
+import { speakDemoText } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -113,6 +114,8 @@ const inputInstructions = /** @type {HTMLTextAreaElement} */ ($("#instructions")
 const inputDirectUrl = /** @type {HTMLInputElement} */ ($("#direct-url"));
 const inputSubtitles = /** @type {HTMLInputElement} */ ($("#subtitles-toggle"));
 const directUrlRow = $("#direct-url-row");
+const inputLb = /** @type {HTMLInputElement} */ ($("#lb-toggle"));
+const lbRow = $("#lb-row");
 
 // ── Flight recorder ───────────────────────────────────────────────────────
 // Ship client-side events to the server log (fire-and-forget over the same
@@ -144,8 +147,8 @@ const stage = new AvatarStage(stageNode);
 let client = null;
 let muted = false;
 let subtitleTimer = 0;
-/** @type {{ lb: boolean, allowDirect: boolean }} */
-let config = { lb: false, allowDirect: true };
+/** @type {{ lb: boolean, allowDirect: boolean, demo?: boolean }} */
+let config = { lb: false, allowDirect: true, demo: false };
 
 function loadSettings() {
   return {
@@ -267,6 +270,7 @@ async function analyzeUpload(file) {
         setCaption("FILE READ — RESPONSE IN SUBTITLES", "live");
         showSubtitles(reply);
         fadeSubtitles(14000);
+        if (config.demo) speakDemoText(reply);
         return;
       }
     }
@@ -542,6 +546,8 @@ settingsBtn.addEventListener("click", () => {
   inputInstructions.value = settings.instructions;
   inputDirectUrl.value = settings.directUrl;
   inputSubtitles.checked = settings.subtitles;
+  inputLb.checked = config.lb;
+  lbRow.hidden = !config.allowDirect;
   settingsDialog.showModal();
 });
 
@@ -553,6 +559,8 @@ settingsDialog.addEventListener("close", () => {
     subtitles: inputSubtitles.checked,
   };
   saveSettings();
+  // Routing choice applies to the next session start.
+  config.lb = inputLb.checked;
   if (!settings.subtitles) subtitles.classList.remove("visible");
   // Voice/instructions apply live to an ongoing session.
   client?.updateSession({ voice: settings.voice, instructions: effectiveInstructions() });

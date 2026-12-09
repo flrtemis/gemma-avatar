@@ -180,7 +180,14 @@ const server = Bun.serve({
         logReq("config", req);
         return Response.json({
           lb: Boolean(UPSTREAM),
-          allowDirect: !UPSTREAM,
+          // Direct mode stays available: the settings dialog can point at any
+          // reachable realtime endpoint (ws(s):// or, through hostile proxies,
+          // http(s):// which rides the HTTP tunnel automatically).
+          allowDirect: true,
+          // This server + the demo backend are a matched pair: standalone
+          // paperclip replies come from the demo backend only, so the demo
+          // voice flag is safe here (real backends never serve /analyze-file).
+          demo: true,
         });
       },
     },
@@ -349,3 +356,9 @@ console.log(
     ? `session backend: ${LOAD_BALANCER_URL ? "load balancer" : "session proxy"} (${UPSTREAM})`
     : "session backend: none — direct mode (set LOAD_BALANCER_URL or SESSION_PROXY_URL)",
 );
+if (process.env.NODE_ENV !== "production") {
+  console.warn(
+    "⚠️  NODE_ENV is not 'production' — Bun's dev server rejects proxied Host headers " +
+      "and the preview will show a white screen. Start with NODE_ENV=production.",
+  );
+}

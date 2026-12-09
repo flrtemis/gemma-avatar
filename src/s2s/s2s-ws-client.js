@@ -105,6 +105,7 @@ import {
   trimTrailingSlash,
 } from "./codec.js";
 import { HttpTunnelSocket } from "./ws-tunnel.js";
+import { speakDemoDelta, flushDemoSpeech, stopDemoSpeech } from "../demo-voice.js";
 
 /** Build an Error carrying a `code` (and optional extra fields) so callers can
  *  branch on the failure kind: "limit" | "queue-full" | "queue-expired" | "aborted".
@@ -273,6 +274,7 @@ export class S2sWsRealtimeClient extends EventTarget {
         await this._awaitJoin(grant);
         if (this._closed) throw _codedError("connect aborted", "aborted");
       }
+      this._demoVoice = !!grant.demoVoice;
       this.dispatchEvent(new CustomEvent("session", { detail: { info: grant } }));
       connectUrl = grant.connectUrl;
       this._setStatus("connecting");
@@ -471,6 +473,9 @@ export class S2sWsRealtimeClient extends EventTarget {
       limited: json.limited,
       heartbeatSec: json.heartbeatSec,
       remainingSec: json.remainingSec,
+      // Preview demo backends announce themselves so the client can add a
+      // browser-spoken voice over the demo hum. Real backends never send it.
+      demoVoice: json.demo_voice ?? json.demoVoice ?? false,
     };
   }
 
@@ -631,6 +636,10 @@ export class S2sWsRealtimeClient extends EventTarget {
 
     switch (type) {
       case "session.created":
+        // Demo-ness can also be announced here (direct mode has no grant).
+        if (event.session?.demo_voice ?? event.session?.demoVoice) {
+          this._demoVoice = true;
+        }
         // Server-side defaults for the s2s pipeline are already what we
         // want (server_vad, whisper-1 transcription, PCM16 16k in / 24k
         // out). We only push the user-tunable bits: voice + instructions.
@@ -696,6 +705,11 @@ export class S2sWsRealtimeClient extends EventTarget {
 
       case "response.done": {
         this._aiSpeaking = false;
+        if (this._demoVoice) {
+          // A cancelled response is an interruption: cut the demo voice off.
+          if (event.response?.status === "cancelled") stopDemoSpeech();
+          else flushDemoSpeech();
+        }
         // This response freed the slot (completion OR cancellation both arrive
         // as response.done). Decrement and, if a create was waiting, replay it.
         this._openResponses = Math.max(0, this._openResponses - 1);
@@ -799,6 +813,7 @@ export class S2sWsRealtimeClient extends EventTarget {
         const rid = typeof event.response_id === "string" ? event.response_id : "";
         const delta = typeof event.delta === "string" ? event.delta : (typeof event.text === "string" ? event.text : "");
         if (delta) {
+          if (this._demoVoice) speakDemoDelta(delta);
           this._asstTranscriptByResp.set(rid, (this._asstTranscriptByResp.get(rid) || "") + delta);
           // Show completed segments + the segment streaming in right now.
           this.dispatchEvent(
@@ -884,6 +899,7 @@ export class S2sWsRealtimeClient extends EventTarget {
   /** @param {CloseEvent} ev */
   _onWsClose(ev) {
     console.log("[ws] socket closed:", ev.code, ev.reason);
+    stopDemoSpeech();
     if (this._status === "closed" || this._status === "error") return;
     if (ev.code === 1000) {
       this._setStatus("closed");
