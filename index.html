@@ -31,6 +31,7 @@
               <line x1="3" y1="18" x2="3.01" y2="18"></line>
             </svg>
           </button>
+          <button id="gesture-btn" class="icon-btn" aria-label="Avatar gestures" aria-controls="gesture-panel" aria-expanded="false" title="Try avatar gestures">🖐</button>
           <button id="shot-btn" class="icon-btn" aria-label="Send screenshot" title="Send a screenshot to the agent log">📸</button>
           <button id="settings-btn" class="icon-btn" aria-label="Settings" title="Settings">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -51,6 +52,17 @@
         </div>
         <div id="hierarchy-list"></div>
       </div>
+
+      <section id="gesture-panel" hidden aria-label="Gesture studio">
+        <div class="gesture-heading"><strong>Gesture studio</strong><button type="button" data-gesture-close aria-label="Close gesture studio">✕</button></div>
+        <p>Try real engine gestures. No speech or microphone required.</p>
+        <label>Duration <select data-gesture-duration aria-label="Gesture duration"><option value="1.5">Short · 1.5s</option><option value="2.5" selected>Normal · 2.5s</option><option value="4">Long · 4s</option></select></label>
+        <label><input type="checkbox" data-gesture-mirror /> Mirror hand gestures</label>
+        <div class="gesture-grid" data-gesture-list></div>
+        <label>Framing <select data-gesture-view aria-label="Avatar framing"><option value="upper">Upper body</option><option value="full">Full body</option></select></label>
+        <button type="button" data-gesture-stop>Stop gesture</button>
+        <p data-gesture-status role="status" aria-live="polite">Choose a gesture. Hand visibility depends on framing.</p>
+      </section>
 
       <footer id="controls">
         <form id="prompt-form" autocomplete="off">

@@ -1,0 +1,52 @@
+# Gesture studio
+
+Open the hand button in the preview header. Gestures are local visual actions:
+no speech, microphone, backend session, network request or canned dialogue is
+needed. Wait until the avatar has loaded. The studio does not auto-play motions.
+
+## Available now
+
+| Studio action | TalkingHead capability |
+| --- | --- |
+| Raise hand | handup |
+| Thumbs up / down | thumbup / thumbdown |
+| OK sign | ok |
+| Index finger | index |
+| Present to side | side |
+| Shrug | shrug |
+| Palms together | namaste |
+| Nod yes | yes head animation |
+| Shake no | no head animation |
+
+The installed engine already contains these animations. Palms together and the
+two head motions are newly exposed by this change, not new motion-capture clips.
+Nod/shake use head-only curves and do not add facial mouth poses over lip-sync.
+
+Duration is bounded to 1–6 seconds (UI choices 1.5, 2.5 and 4). Mirroring applies
+to hand gestures only. A new explicit gesture replaces the previous one rather
+than queueing animations indefinitely. Stop gesture releases it smoothly. Escape
+closes the controls without stopping speech. Full-body framing is optional and
+not persisted; upper-body framing restores the app's initial view.
+
+The same validated catalog is exposed through the backend make_hand_gesture
+tool, with optional duration and mirror arguments. Existing backend calls using
+only a gesture name remain valid. Tool results are status text, not spoken by
+the studio. The mock backend is still silent unless the handler sends a reply.
+
+Runtime checks reject unavailable engine capabilities and actions before the
+avatar rig is ready. Tests validate the installed engine names and actual UI
+wiring; they do not certify anatomical quality, finger placement, clipping or
+visibility on every avatar/camera. User visual review is still needed.
+
+## Next useful additions (not implemented)
+
+- A true wrist-oscillating wave (not merely relabeling the existing raised hand).
+- A controlled hand-to-chest appreciation gesture.
+- Short, restrained emphasis beats triggered deliberately by the handler.
+
+These need authored/retargeted motion and rig-specific visual validation. Do not
+advertise them as available before that work is done. Gesture studio does not
+infer emotions or trigger unrequested body motions from user text.
+
+Validation: `node demo/tests/test-gestures.mjs` (requires jsdom), existing gate,
+DOM, lip-controller and capture-routing tests, and the production Bun build.

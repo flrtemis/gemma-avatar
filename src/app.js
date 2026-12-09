@@ -17,6 +17,7 @@
 /** @typedef {any} AudioContext */
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
+import { mountGestureControls } from "./gestures.js";
 import { TabAudioExperiment } from "./tab-audio-experiment.js";
 import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
@@ -75,7 +76,9 @@ const TOOL_DEFS = [
     parameters: {
       type: "object",
       properties: {
-        gesture: { type: "string", enum: AVATAR_GESTURES, description: "Gesture name." },
+        gesture: { type: "string", enum: AVATAR_GESTURES, description: "Gesture name; nod/shake move the head, others pose hands." },
+        duration: { type: "number", minimum: 1, maximum: 6, description: "Duration in seconds (default 3)." },
+        mirror: { type: "boolean", description: "Mirror a hand gesture (default false)." },
       },
       required: ["gesture"],
     },
@@ -597,6 +600,12 @@ function captureShot(auto = false) {
 }
 
 shotBtn.addEventListener("click", () => captureShot(false));
+mountGestureControls({
+  root: document.querySelector("#gesture-panel"),
+  toggle: document.querySelector("#gesture-btn"),
+  stage, report: trace,
+});
+
 
 const captureStart = document.querySelector("#capture-start");
 const captureUse = document.querySelector("#capture-use");

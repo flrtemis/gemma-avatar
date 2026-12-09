@@ -16,6 +16,8 @@
  */
 
 import { TalkingHead } from "@met4citizen/talkinghead";
+import { AVATAR_GESTURES, performGesture } from "./gestures.js";
+export { AVATAR_GESTURES } from "./gestures.js";
 import { HeadAudio } from "./vendor/headaudio.min.mjs";
 
 const HEADAUDIO_WORKLET_URL = "/vendor/headworklet.min.mjs";
@@ -32,15 +34,7 @@ export const AVATAR_MOODS = [
   "sleep",
 ];
 
-export const AVATAR_GESTURES = [
-  "handup",
-  "index",
-  "ok",
-  "thumbup",
-  "thumbdown",
-  "side",
-  "shrug",
-];
+
 
 export class AvatarStage {
   /** @param {HTMLElement} container */
@@ -220,6 +214,9 @@ export class AvatarStage {
     }
   }
 
+  /** Shared by direct preview controls and backend tools. Never synthesizes speech. */
+  playGesture(id, options = {}) { return performGesture(this.head, id, options); }
+
   /**
    * Execute an avatar-control tool called by the model.
    * @param {string} name @param {Record<string, unknown>} args
@@ -238,8 +235,9 @@ export class AvatarStage {
     if (name === "make_hand_gesture") {
       const gesture = typeof args.gesture === "string" ? args.gesture : "";
       if (!AVATAR_GESTURES.includes(gesture)) return `Unknown gesture: ${gesture}`;
-      head.playGesture(gesture, 3);
-      return `Playing gesture ${gesture}.`;
+      try {
+        return this.playGesture(gesture, { duration: args.duration ?? 3, mirror: args.mirror ?? false });
+      } catch (error) { return error.message; }
     }
     if (name === "make_facial_expression") {
       const emoji = typeof args.emoji === "string" ? args.emoji.trim() : "";

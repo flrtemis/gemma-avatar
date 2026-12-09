@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { GESTURE_CATALOG, AVATAR_GESTURES, performGesture, mountGestureControls } from '../../src/gestures.js';
+const engine = fs.readFileSync(new URL('../../node_modules/@met4citizen/talkinghead/modules/talkinghead.mjs', import.meta.url), 'utf8');
+const calls = [];
+const head = {
+  armature: {}, gestureTemplates: {}, animEmojis: {},
+  stopGesture: (...args) => calls.push(['stop', ...args]),
+  playGesture: (...args) => calls.push(['play', ...args]),
+  setView: view => calls.push(['view', view]),
+};
+assert.equal(GESTURE_CATALOG.length, 10);
+assert.equal(new Set(AVATAR_GESTURES).size, 10);
+for (const g of GESTURE_CATALOG) {
+  assert.ok(engine.includes(`'${g.action}':`), `${g.action} is provided by installed engine`);
+  (g.kind === 'hand' ? head.gestureTemplates : head.animEmojis)[g.action] = {};
+  performGesture(head, g.id, { duration: 2, mirror: true });
+  assert.deepEqual(calls.at(-2), ['stop', 180]);
+  assert.deepEqual(calls.at(-1), ['play', g.action, 2, g.kind === 'hand', 350]);
+}
+assert.throws(() => performGesture(null, 'nod'), /loading/);
+assert.throws(() => performGesture(head, 'invented'), /Unknown/);
+for (const duration of [0, 7, NaN, Infinity, '3']) assert.throws(() => performGesture(head, 'nod', { duration }));
+assert.throws(() => performGesture(head, 'nod', { mirror: 'yes' }));
+const missing = { ...head, animEmojis: {} };
+assert.throws(() => performGesture(missing, 'nod'), /does not provide/);
+const dom = new JSDOM(fs.readFileSync(new URL('../../index.html', import.meta.url), 'utf8'));
+const root = dom.window.document.querySelector('#gesture-panel');
+const toggle = dom.window.document.querySelector('#gesture-btn');
+let played;
+const stage = { head, playGesture: (id, options) => { played = { id, options }; return performGesture(head, id, options); } };
+const before = calls.length;
+mountGestureControls({ root, toggle, stage });
+assert.equal(calls.length, before, 'Mounting never starts gestures');
+assert.equal(root.hidden, true);
+toggle.click();
+assert.equal(root.hidden, false);
+assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+assert.equal(root.querySelectorAll('[data-gesture]').length, 10);
+root.querySelector('[data-gesture="namaste"]').click();
+assert.equal(played.id, 'namaste');
+assert.equal(played.options.duration, 2.5);
+root.querySelector('[data-gesture-mirror]').checked = true;
+root.querySelector('[data-gesture="thumbup"]').click();
+assert.equal(played.options.mirror, true);
+root.querySelector('[data-gesture-stop]').click();
+assert.deepEqual(calls.at(-1), ['stop', 250]);
+const view = root.querySelector('[data-gesture-view]');
+view.value = 'full'; view.dispatchEvent(new dom.window.Event('change'));
+assert.deepEqual(calls.at(-1), ['view', 'full']);
+root.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+assert.equal(root.hidden, true);
+assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+stage.playGesture = () => { throw new Error('Wait for the avatar'); };
+root.querySelector('[data-gesture="nod"]').click();
+assert.match(root.querySelector('[data-gesture-status]').textContent, /Wait for the avatar/);
+const source = fs.readFileSync(new URL('../../src/gestures.js', import.meta.url), 'utf8');
+assert.doesNotMatch(source, /speechSynthesis|speakDemo|fetch\s*\(|getUserMedia/);
+console.log('10 real engine gestures, validation, mirror/duration, single-gesture replacement, framing, silent UI and close/stop tests passed');
