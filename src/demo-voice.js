@@ -88,6 +88,14 @@ export class DemoLips {
     this._silence();
   }
 
+  /** Diagnostic only: positive drift means animation is ahead of this boundary. */
+  boundaryDriftMs(charIndex) {
+    if (!this._text || !Number.isInteger(charIndex) || charIndex < 0 || charIndex >= this._text.length) return null;
+    const expected = buildVisemeTimeline(this._text.slice(0, charIndex)).reduce((sum, f) => sum + f.ms, 0);
+    const actual = this._frames.slice(0, this._index).reduce((sum, f) => sum + f.ms, 0) + this._clock;
+    return Math.round(actual - expected);
+  }
+
   /** Re-anchor to an actual browser word boundary, when supported. */
   syncBoundary(charIndex) {
     if (!this._text || !Number.isInteger(charIndex) || charIndex < 0 || charIndex >= this._text.length) return;
@@ -307,6 +315,11 @@ export function speakDemoText(text) {
   _speak(text);
 }
 
+let utteranceSequence = 0;
+function speechTrace(data) {
+  try { globalThis.__gemmaTrace?.("demo-speech-timing", data); } catch { /* diagnostics must not affect speech */ }
+}
+
 function _speak(text) {
   try {
     const u = new SpeechSynthesisUtterance(text);
@@ -314,9 +327,29 @@ function _speak(text) {
     if (voice) { u.voice = voice; u.lang = voice.lang; }
     u.rate = 1;
     u.pitch = 1;
+    const id = ++utteranceSequence;
+    let startedAt = null;
+    let boundaryCount = 0;
+    let pauseCount = 0;
+    const samples = []; // bounded; metadata only, never utterance text or audio
+    let finished = false;
+    const report = (phase, extra = {}) => speechTrace({
+      id, phase, voice: voice?.name ?? "browser-default", lang: voice?.lang ?? "",
+      characters: text.length, ...extra,
+    });
+    const finish = (phase, extra = {}) => {
+      if (finished) return;
+      finished = true;
+      report(phase, {
+        durationMs: startedAt === null ? null : Math.round(performance.now() - startedAt),
+        boundaryCount, pauseCount, samples, ...extra,
+      });
+    };
     // The lip timeline is bracketed by the utterance's real boundaries, so
     // the mouth follows THIS sentence even when the queue is busy.
     u.onstart = () => {
+      startedAt = performance.now();
+      report("start");
       _lips?.start(text);
       try {
         _onSpeechStart?.();
@@ -325,10 +358,19 @@ function _speak(text) {
       }
     };
     u.onboundary = event => {
-      if (event.name === "word") _lips?.syncBoundary(event.charIndex);
+      if (event.name !== "word") return;
+      boundaryCount++;
+      if (samples.length < 64) samples.push({
+        charIndex: event.charIndex,
+        elapsedMs: Number.isFinite(event.elapsedTime) ? Math.round(event.elapsedTime * 1000) : null,
+        receivedMs: startedAt === null ? null : Math.round(performance.now() - startedAt),
+        driftMs: _lips?.boundaryDriftMs(event.charIndex) ?? null,
+      });
+      _lips?.syncBoundary(event.charIndex);
     };
-    u.onend = () => _lips?.endUtterance();
-    u.onerror = () => _lips?.endUtterance();
+    u.onpause = () => { pauseCount++; };
+    u.onend = () => { finish("end"); _lips?.endUtterance(); };
+    u.onerror = event => { finish("error", { error: String(event.error ?? "unknown") }); _lips?.endUtterance(); };
     window.speechSynthesis.speak(u);
   } catch {
     /* ignore */
