@@ -594,7 +594,8 @@ shotBtn.addEventListener("click", () => captureShot(false));
 
 const demoVoiceSelect = document.querySelector("#demo-voice");
 const demoVoiceNote = document.querySelector("#demo-voice-note");
-let preferredDemoVoice = localStorage.getItem("avatar.demoVoice") || "";
+const RECOMMENDED_DEMO_VOICE = "Microsoft Ava Multilingual Online (Natural) - English (United States)";
+let preferredDemoVoice = localStorage.getItem("avatar.demoVoice") ?? RECOMMENDED_DEMO_VOICE;
 setDemoVoice(preferredDemoVoice);
 function refreshDemoVoices() {
   const voices = rankDemoVoices(window.speechSynthesis?.getVoices() ?? []);
@@ -603,7 +604,7 @@ function refreshDemoVoices() {
     demoVoiceSelect.append(new Option(`${voice.name} · ${voice.lang}${voice.localService ? " · device" : " · online"}`, voice.voiceURI));
   }
   if (preferredDemoVoice && !voices.some(v => v.voiceURI === preferredDemoVoice)) {
-    demoVoiceSelect.append(new Option("Saved voice unavailable — using automatic", preferredDemoVoice));
+    demoVoiceSelect.append(new Option("Preferred voice unavailable — using automatic", preferredDemoVoice));
   }
   demoVoiceSelect.value = preferredDemoVoice;
   const actual = chooseDemoVoice(voices, preferredDemoVoice);
