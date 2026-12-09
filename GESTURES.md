@@ -4,7 +4,24 @@ Open the hand button in the preview header. Gestures are local visual actions:
 no speech, microphone, backend session, network request or canned dialogue is
 needed. Wait until the avatar has loaded. The studio does not auto-play motions.
 
-## Available now
+## New app-authored motions
+
+- **Wave hello:** raised-hand rig pose with alternating wrist rotations, then
+  release. This is a moving wrist, not a renamed static hand raise.
+- **Appreciative bow:** small head/upper-body rotation sequence returning to
+  baseline, without adding facial or mouth curves.
+- **Present · two beats:** two controlled forearm emphasis beats using the
+  existing open-hand rig pose, then release.
+
+These appear first with a New label. Wave and presenting beats respect the
+mirror control. The bow is symmetric and ignores mirroring. Their keyframe
+spacing is scaled to the selected duration before handing off to the engine.
+No separate timers or background loops are created. Stopping/replacing the
+parent gesture cancels remaining choreography. Existing engine poses are cloned
+rather than modified. Visual quality and collision-free motion still need
+validation on the actual rendered avatar.
+
+## Engine presets
 
 | Studio action | TalkingHead capability |
 | --- | --- |
@@ -40,13 +57,15 @@ visibility on every avatar/camera. User visual review is still needed.
 
 ## Next useful additions (not implemented)
 
-- A true wrist-oscillating wave (not merely relabeling the existing raised hand).
 - A controlled hand-to-chest appreciation gesture.
-- Short, restrained emphasis beats triggered deliberately by the handler.
+- Additional conversational emphasis variations or deliberate handler choreography.
 
 These need authored/retargeted motion and rig-specific visual validation. Do not
 advertise them as available before that work is done. Gesture studio does not
 infer emotions or trigger unrequested body motions from user text.
 
-Validation: `node demo/tests/test-gestures.mjs` (requires jsdom), existing gate,
+Validation: `node demo/tests/test-authored-gestures.mjs` compiles the authored
+motions through the real engine's playGesture/animFactory and quaternion pose
+conversion, checking duration, mirror flags, release, replacement and stop.
+`node demo/tests/test-gestures.mjs` (requires jsdom), existing gate,
 DOM, lip-controller and capture-routing tests, and the production Bun build.

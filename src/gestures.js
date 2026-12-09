@@ -1,5 +1,7 @@
-/** Only capabilities present in the installed TalkingHead engine. No speech. */
+import { AUTHORED_GESTURES, installAuthoredGesture } from "./authored-gestures.js";
+/** Engine presets plus app-authored choreography. No speech. */
 export const GESTURE_CATALOG = [
+  ...AUTHORED_GESTURES,
   { id: 'handup', label: 'Raise hand', description: 'Open hand raised beside the head.', kind: 'hand', action: 'handup' },
   { id: 'thumbup', label: 'Thumbs up', description: 'A positive hand signal.', kind: 'hand', action: 'thumbup' },
   { id: 'thumbdown', label: 'Thumbs down', description: 'A negative hand signal.', kind: 'hand', action: 'thumbdown' },
@@ -18,12 +20,13 @@ export function performGesture(head, id, { duration = 2.5, mirror = false } = {}
   if (!gesture) throw new Error('Unknown gesture');
   if (!Number.isFinite(duration) || duration < 1 || duration > 6) throw new Error('Gesture duration must be between 1 and 6 seconds');
   if (typeof mirror !== 'boolean') throw new Error('Mirror must be true or false');
+  if (gesture.kind === 'authored') installAuthoredGesture(head, id, mirror, duration);
   const templates = gesture.kind === 'hand' ? head.gestureTemplates : head.animEmojis;
   if (!Object.hasOwn(templates ?? {}, gesture.action)) throw new Error('This avatar engine does not provide that gesture');
   // One explicit gesture at a time. stopGesture also removes tagged head animations.
   head.stopGesture(180);
   head.playGesture(gesture.action, duration, gesture.kind === 'hand' && mirror, 350);
-  return `${gesture.label} · ${duration.toFixed(1)}s${mirror && gesture.kind === 'hand' ? ' · mirrored' : ''}`;
+  return `${gesture.label} · ${duration.toFixed(1)}s${mirror && (gesture.kind === 'hand' || gesture.mirrored) ? ' · mirrored' : ''}`;
 }
 export function mountGestureControls({ root, toggle, stage, report = () => {} }) {
   const list = root.querySelector('[data-gesture-list]');
@@ -32,7 +35,7 @@ export function mountGestureControls({ root, toggle, stage, report = () => {} })
   const mirrored = root.querySelector('[data-gesture-mirror]');
   for (const gesture of GESTURE_CATALOG) {
     const button = root.ownerDocument.createElement('button');
-    button.type = 'button'; button.textContent = gesture.label; button.title = gesture.description;
+    button.type = 'button'; button.textContent = `${gesture.kind === 'authored' ? 'New · ' : ''}${gesture.label}`; button.title = gesture.description;
     button.dataset.gesture = gesture.id;
     button.addEventListener('click', () => {
       try {
