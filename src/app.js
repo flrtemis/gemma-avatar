@@ -114,6 +114,30 @@ const inputDirectUrl = /** @type {HTMLInputElement} */ ($("#direct-url"));
 const inputSubtitles = /** @type {HTMLInputElement} */ ($("#subtitles-toggle"));
 const directUrlRow = $("#direct-url-row");
 
+// ── Flight recorder ───────────────────────────────────────────────────────
+// Ship client-side events to the server log (fire-and-forget over the same
+// relative-URL channel as every other working request), so proxied-preview
+// failures are diagnosable from the server side.
+function trace(tag, data = {}) {
+  try {
+    const entry = { t: new Date().toISOString().slice(11, 23), tag, ...data };
+    console.log("[trace]", tag, data);
+    fetch("api/trace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entry),
+    }).catch(() => {});
+  } catch {
+    // tracing must never break the app
+  }
+}
+globalThis.__gemmaTrace = trace;
+window.addEventListener("error", (e) =>
+  trace("window-error", { msg: String(e.message), src: String(e.filename || ""), line: e.lineno }));
+window.addEventListener("unhandledrejection", (e) =>
+  trace("unhandled-rejection", { msg: String(e.reason) }));
+trace("boot", { href: location.href, origin: location.origin, ua: navigator.userAgent.slice(0, 120) });
+
 // ── State ────────────────────────────────────────────────────────────────
 const stage = new AvatarStage(stageNode);
 /** @type {S2sWsRealtimeClient | null} */
@@ -209,10 +233,6 @@ function uploadKind(file) {
 
 /** @param {File} file */
 async function analyzeUpload(file) {
-  if (!client || client.status === "closed" || client.status === "error") {
-    setCaption("START TALKING FIRST, THEN ATTACH A FILE", "error");
-    return;
-  }
   const kind = uploadKind(file);
   if (!kind) {
     setCaption("ONLY IMAGE, VIDEO, OR TEXT FILES ARE SUPPORTED", "error");
@@ -222,12 +242,35 @@ async function analyzeUpload(file) {
   // text/plain so the backend (or any direct server) treats it as text.
   const mime = file.type || (kind === "text" ? "text/plain" : "application/octet-stream");
 
+  const live = client && client.status !== "closed" && client.status !== "error";
   attachBtn.disabled = true;
 
   try {
     const base64 = await readFileAsBase64(file);
-    client.sendUserFile(base64, file.name, mime);
-    client.requestResponse();
+    if (live) {
+      client.sendUserFile(base64, file.name, mime);
+      client.requestResponse();
+      return;
+    }
+    // No live session: analyze the file standalone over plain HTTP — the
+    // conversation-style paperclip. Backends without this endpoint (e.g. a
+    // local copy without a session) fall back to the classic guidance below.
+    const resp = await fetch("api/analyze-file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, mime_type: mime, file_data: base64 }),
+    });
+    if (resp.ok) {
+      const json = await resp.json().catch(() => null);
+      const reply = json?.reply ?? "";
+      if (reply) {
+        setCaption("FILE READ — RESPONSE IN SUBTITLES", "live");
+        showSubtitles(reply);
+        fadeSubtitles(14000);
+        return;
+      }
+    }
+    setCaption("START TALKING FIRST, THEN ATTACH A FILE", "error");
   } catch (err) {
     console.error("upload analysis failed", err);
     setCaption("UPLOAD FAILED, TRY ANOTHER FILE", "error");
@@ -363,6 +406,12 @@ async function startSession() {
     tools: TOOL_DEFS,
   });
   client = c;
+
+  trace("start-session", { mode: config.lb ? "proxy" : "direct" });
+  c.addEventListener("session", (e) =>
+    trace("grant", { info: /** @type {CustomEvent} */ (e).detail.info }));
+  c.addEventListener("server-error", (e) =>
+    trace("server-error", { error: String(/** @type {CustomEvent} */ (e).detail.error) }));
 
   c.addEventListener("status", (e) => onStatus(/** @type {CustomEvent} */ (e).detail.status));
 
@@ -528,6 +577,7 @@ async function boot() {
   } catch {
     // defaults keep direct mode available
   }
+  trace("config", config);
   directUrlRow.hidden = !config.allowDirect;
 
   setCaption("WAKING HER UP…");

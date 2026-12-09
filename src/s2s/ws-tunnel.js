@@ -4,29 +4,43 @@
  * requests, for proxies that drop WebSocket upgrades and mishandle
  * long-hanging or query-string requests.
  *
- * All traffic hits one 2-segment path (`/rt/<sid>`) — the same request shape
- * as ordinary API calls that survive such proxies:
- *   GET    /rt/<sid>  -> poll: returns immediately with queued messages
- *   POST   /rt/<sid>  -> send one client message upstream
- *   DELETE /rt/<sid>  -> close the session
+ * All traffic hits one URL shaped exactly like ordinary API calls that
+ * survive such proxies — `<base>-<sid>.json`, e.g. `/api/rt-s1a2b.json`:
+ *   GET    -> poll: returns immediately with queued messages
+ *   POST   -> send one client message upstream
+ *   DELETE -> close the session
  *
  * Implements just the WebSocket surface that s2s-ws-client.js uses:
  * addEventListener/removeEventListener, send, close, readyState, binaryType.
  */
 
+/** @param {string} tag @param {object} [data] */
+function trace(tag, data) {
+  try {
+    globalThis.__gemmaTrace?.(tag, data ?? {});
+  } catch {
+    // never let tracing break the transport
+  }
+}
+
 export class HttpTunnelSocket {
-  /** @param {string} url Base tunnel URL (http/https), e.g. "/rt". */
+  /** @param {string} url Base tunnel URL (http/https), e.g. "/api/rt". */
   constructor(url) {
-    this._sid = (crypto.randomUUID?.() ?? String(Math.random()).slice(2));
+    this._sid = "s" + Math.random().toString(36).slice(2, 8);
     const base =
       (typeof globalThis.location !== "undefined" && globalThis.location.href) ||
       "http://localhost/";
-    this._url = new URL(url.replace(/\/+$/, "") + "/" + this._sid, base).href;
+    this._url = new URL(
+      url.replace(/\/+$/, "").replace(/\.json$/, "") + "-" + this._sid + ".json",
+      base,
+    ).href;
     this._listeners = new Map();
     this._pending = Promise.resolve();
     this.readyState = HttpTunnelSocket.CONNECTING;
     this.binaryType = "blob"; // accepted for API compatibility (text only)
     this._closed = false;
+    this._polls = 0;
+    trace("tunnel-new", { url: this._url });
     this._loop();
   }
 
@@ -61,8 +75,10 @@ export class HttpTunnelSocket {
     this._pending = this._pending.then(async () => {
       if (this._closed) return;
       try {
-        await fetch(this._url, { method: "POST", body: data });
+        const resp = await fetch(this._url, { method: "POST", body: data });
+        if (!resp.ok) trace("tunnel-send-failed", { status: resp.status });
       } catch (err) {
+        trace("tunnel-send-error", { err: String(err) });
         if (!this._closed) this._emit("error", { error: err });
       }
     });
@@ -74,6 +90,7 @@ export class HttpTunnelSocket {
     this.readyState = HttpTunnelSocket.CLOSING;
     fetch(this._url, { method: "DELETE" }).catch(() => {});
     this.readyState = HttpTunnelSocket.CLOSED;
+    trace("tunnel-close", { polls: this._polls });
     this._emit("close", { code: 1000, reason: "", wasClean: true });
   }
 
@@ -89,17 +106,20 @@ export class HttpTunnelSocket {
       const timer = setTimeout(() => ctrl.abort(), 8000);
       try {
         const resp = await fetch(this._url, { signal: ctrl.signal });
-        if (!resp.ok) throw new Error(`poll failed (${resp.status})`);
+        if (!resp.ok) throw new Error(`poll failed (HTTP ${resp.status})`);
         json = await resp.json();
         failures = 0;
+        this._polls += 1;
       } catch (err) {
         clearTimeout(timer);
         if (this._closed) return;
         failures += 1;
+        trace("tunnel-poll-fail", { err: String(err), failures });
         // Fail fast while handshaking so connect() surfaces a visible error;
         // once open, transient hiccups just retry.
         if (this.readyState === HttpTunnelSocket.CONNECTING && failures >= 3) {
           this.readyState = HttpTunnelSocket.CLOSED;
+          trace("tunnel-give-up", { failures });
           this._emit("error", { error: err });
           return;
         }
@@ -110,6 +130,7 @@ export class HttpTunnelSocket {
       if (this._closed) return;
       if (this.readyState === HttpTunnelSocket.CONNECTING) {
         this.readyState = HttpTunnelSocket.OPEN;
+        trace("tunnel-open", { polls: this._polls });
         this._emit("open", {});
       }
       for (const msg of json?.messages ?? []) {
@@ -118,6 +139,7 @@ export class HttpTunnelSocket {
       if (json?.ended) {
         this._closed = true;
         this.readyState = HttpTunnelSocket.CLOSED;
+        trace("tunnel-ended", { polls: this._polls });
         this._emit("close", { code: 1000, reason: "upstream closed", wasClean: true });
         return;
       }

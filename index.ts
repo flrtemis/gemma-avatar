@@ -132,6 +132,38 @@ function getTunnel(sid: string) {
   return t;
 }
 
+/** Tunnel verbs on /api/rt-<sid>.json: GET= poll, POST= send, DELETE= close. */
+async function tunnelHttp(req: Request, body = "") {
+  const name = req.params.name ?? "";
+  const m = /^rt-([A-Za-z0-9]+)\.json$/.exec(name);
+  if (!m) return Response.json({ error: "Not found" }, { status: 404 });
+  logReq("tunnel-" + req.method.toLowerCase(), req);
+  if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
+  const sid = m[1];
+  const t = getTunnel(sid);
+  if (req.method === "GET") {
+    return Response.json({ messages: t.queue.splice(0), ended: t.ended });
+  }
+  if (req.method === "POST") {
+    if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(body);
+    else t.out.push(body);
+    return Response.json({ ok: true });
+  }
+  // DELETE
+  try {
+    t.up?.close();
+  } catch {
+    // already gone
+  }
+  if (t.waiter) {
+    const w = t.waiter;
+    t.waiter = null;
+    w({ messages: t.queue.splice(0), ended: true });
+  }
+  tunnels.delete(sid);
+  return Response.json({ ok: true });
+}
+
 function staticFile(dir: string, name: string): Response {
   // Route params never contain "/", so `name` is a single path segment.
   const file = Bun.file(`${import.meta.dir}/public/${dir}/${name}`);
@@ -182,6 +214,37 @@ const server = Bun.serve({
           return Response.json({ error: "Speech service unreachable." }, { status: 502 });
         }
       },
+    },
+
+    // Client flight recorder: browser-side events land in the server log.
+    "/api/trace": {
+      POST: async (req) => {
+        console.log("[trace]", await req.text().catch(() => ""));
+        return Response.json({ ok: true });
+      },
+    },
+
+    // Standalone file analysis (the conversation-style paperclip): works with
+    // no live session; forwarded to the upstream demo/real backends.
+    "/api/analyze-file": {
+      POST: async (req) => {
+        logReq("analyze-file", req);
+        if (!UPSTREAM) return Response.json({ error: "Not configured." }, { status: 404 });
+        return await proxy("/analyze-file", req, {
+          method: "POST",
+          body: await req.text().catch(() => "{}"),
+        });
+      },
+    },
+
+    // Tunnel endpoints in the most proxy-friendly shape possible:
+    // /api/rt-<sid>.json — two segments, /api prefix, file extension, no
+    // query string, every response short-lived (GET= poll, POST= send,
+    // DELETE= close). Static /api routes above take matching precedence.
+    "/api/:name": {
+      GET: (req) => tunnelHttp(req),
+      POST: async (req) => tunnelHttp(req, await req.text().catch(() => "")),
+      DELETE: (req) => tunnelHttp(req),
     },
 
     // WebSocket bridge to a local s2s realtime backend (see UPSTREAM_WS).
