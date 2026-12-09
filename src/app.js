@@ -18,7 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
-import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice } from "./demo-voice.js";
+import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -669,6 +669,8 @@ async function boot() {
   trace("config", config);
   directUrlRow.hidden = !config.allowDirect;
 
+  // Load real English pronunciations before enabling a conversation.
+  const pronunciationReady = loadPronunciationDictionary();
   setCaption("WAKING HER UP…");
   setMainButton("busy", "Loading…");
   // Demo lip-sync engine: drives the mouth from the words the browser voice
@@ -701,6 +703,7 @@ async function boot() {
     setCaption("AVATAR FAILED TO LOAD", "error");
     return;
   }
+  await pronunciationReady;
   loading.classList.add("done");
   setCaption(CAPTIONS.idle);
   setMainButton("start", "Start talking");

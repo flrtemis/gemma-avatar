@@ -155,6 +155,47 @@ export class DemoLips {
   }
 }
 
+// English ARPAbet pronunciations, loaded locally; no audio leaves the browser.
+let pronunciations = Object.create(null);
+export function setPronunciationDictionary(dictionary) {
+  pronunciations = dictionary && typeof dictionary === "object" ? dictionary : Object.create(null);
+}
+export async function loadPronunciationDictionary() {
+  try {
+    const response = await fetch("vendor/cmudict.json", { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error(`dictionary HTTP ${response.status}`);
+    setPronunciationDictionary(await response.json());
+    return true;
+  } catch (error) {
+    console.warn("Pronunciation dictionary unavailable; using spelling fallback", error);
+    return false;
+  }
+}
+const PHONEMES = {
+  AA: "aa", AE: "aa", AH: "aa", AO: "O", AW: "aa", AY: "aa",
+  EH: "E", ER: "RR", EY: "E", IH: "I", IY: "I", OW: "O", OY: "O", UH: "U", UW: "U",
+  B: "PP", P: "PP", M: "PP", F: "FF", V: "FF", TH: "TH", DH: "TH",
+  T: "DD", D: "DD", N: "nn", NG: "nn", K: "kk", G: "kk",
+  S: "SS", Z: "SS", SH: "CH", ZH: "CH", CH: "CH", JH: "CH",
+  L: "DD", R: "RR", W: "U", Y: "I", HH: "aa",
+};
+const DIPHTHONGS = { AW: ["aa", "U"], AY: ["aa", "I"], EY: ["E", "I"], OW: ["O", "U"], OY: ["O", "I"] };
+export function pronunciationFrames(word) {
+  const raw = Object.hasOwn(pronunciations, word.toLowerCase()) ? pronunciations[word.toLowerCase()] : null;
+  if (typeof raw !== "string") return null;
+  const frames = [];
+  for (const phone of raw.split("#")[0].trim().split(/\s+/)) {
+    const sound = phone.replace(/[012]/g, "");
+    const shape = PHONEMES[sound];
+    if (!shape) return null;
+    const vowel = /^[AEIOU]/.test(sound);
+    const duration = vowel ? (/1/.test(phone) ? 115 : 85) : shape === "PP" ? 70 : 50;
+    const sequence = DIPHTHONGS[sound] ?? [shape];
+    for (const key of sequence) frames.push({ key: `viseme_${key}`, ms: duration / sequence.length });
+  }
+  return frames;
+}
+
 // ── Grapheme → viseme mapping (Oculus set, same keys HeadAudio emits) ──────
 const VOWELS = {
   a: "viseme_aa", e: "viseme_E", i: "viseme_I", y: "viseme_I",
@@ -189,6 +230,11 @@ export function buildVisemeTimeline(text) {
       continue;
     }
     const word = token.toLowerCase();
+    const phones = pronunciationFrames(word);
+    if (phones) {
+      frames.push(...phones, { key: null, ms: 35 });
+      continue;
+    }
     for (let i = 0; i < word.length;) {
       const ch = word[i];
       if (ch === "'") { i++; continue; }

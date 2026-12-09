@@ -1,0 +1,5 @@
+Pronunciation data vendored from cmu-pronouncing-dictionary 3.0.0
+https://github.com/words/cmu-pronouncing-dictionary
+Converted from its exported JavaScript object to compact JSON; pronunciations unchanged.
+Package license: ISC (see cmudict-LICENSE.txt).
+Source dictionary: Carnegie Mellon University Pronouncing Dictionary.
