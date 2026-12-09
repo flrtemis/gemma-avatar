@@ -244,6 +244,28 @@ const server = Bun.serve({
       },
     },
 
+    // Screenshot channel: the app sends a captured frame (PNG data URL) and
+    // it lands in shots/ where the agent can look at it.
+    "/api/shot": {
+      POST: async (req) => {
+        logReq("shot", req);
+        try {
+          const body = await req.json();
+          const data = String(body?.png ?? "");
+          const idx = data.indexOf("base64,");
+          const b64 = idx >= 0 ? data.slice(idx + 7) : data;
+          const buf = Buffer.from(b64, "base64");
+          if (buf.length < 100) return Response.json({ error: "empty frame" }, { status: 400 });
+          const name = `shots/shot-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+          await Bun.write(name, buf);
+          console.log(`[shot] saved ${name} (${buf.length} bytes)`);
+          return Response.json({ ok: true, file: name });
+        } catch (e) {
+          return Response.json({ error: String(e) }, { status: 400 });
+        }
+      },
+    },
+
     // Tunnel endpoints in the most proxy-friendly shape possible:
     // /api/rt-<sid>.json — two segments, /api prefix, file extension, no
     // query string, every response short-lived (GET= poll, POST= send,

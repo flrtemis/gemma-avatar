@@ -24,6 +24,12 @@ export function setDemoLips(lips) {
   _lips = lips;
 }
 
+/** Called whenever a demo utterance actually starts (e.g. auto-screenshots). */
+let _onSpeechStart = null;
+export function setSpeechStartHook(fn) {
+  _onSpeechStart = fn;
+}
+
 /**
  * Text-to-viseme lip driver. `setViseme(key, value)` writes one morph target
  * (avatar's HeadAudio keys: viseme_aa … viseme_CH). Call `update(dtMs)` every
@@ -237,7 +243,14 @@ function _speak(text) {
     u.pitch = 1;
     // The lip timeline is bracketed by the utterance's real boundaries, so
     // the mouth follows THIS sentence even when the queue is busy.
-    u.onstart = () => _lips?.start(text);
+    u.onstart = () => {
+      _lips?.start(text);
+      try {
+        _onSpeechStart?.();
+      } catch {
+        /* ignore */
+      }
+    };
     u.onend = () => _lips?.endUtterance();
     u.onerror = () => _lips?.endUtterance();
     window.speechSynthesis.speak(u);

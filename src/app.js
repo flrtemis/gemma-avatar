@@ -18,7 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
-import { speakDemoText, DemoLips, setDemoLips } from "./demo-voice.js";
+import { speakDemoText, DemoLips, setDemoLips, setSpeechStartHook } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -108,6 +108,7 @@ const caption = $("#caption");
 const subtitles = $("#subtitles");
 const loading = $("#loading");
 const settingsBtn = /** @type {HTMLButtonElement} */ ($("#settings-btn"));
+const shotBtn = /** @type {HTMLButtonElement} */ ($("#shot-btn"));
 const settingsDialog = /** @type {HTMLDialogElement} */ ($("#settings"));
 const inputVoice = /** @type {HTMLSelectElement} */ ($("#voice"));
 const inputInstructions = /** @type {HTMLTextAreaElement} */ ($("#instructions"));
@@ -541,6 +542,43 @@ uploadInput.addEventListener("change", () => {
   uploadInput.value = "";
 });
 
+// ── Screenshot channel (lets the agent see the avatar) ────────────────────
+let lastAutoShot = 0;
+function captureShot(auto = false) {
+  try {
+    const canvas = /** @type {HTMLCanvasElement | null} */ (document.querySelector("canvas"));
+    const head = stage.head;
+    if (!canvas || !head?.renderer) return;
+    // WebGL without preserveDrawingBuffer: render a fresh frame, then copy
+    // it over an opaque backdrop so the PNG is readable outside the page.
+    head.renderer.render(head.scene, head.camera);
+    const out = document.createElement("canvas");
+    out.width = canvas.width;
+    out.height = canvas.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#12121a";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(canvas, 0, 0);
+    const png = out.toDataURL("image/png");
+    fetch("api/shot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ png }),
+    })
+      .then((r) => {
+        if (!auto) setCaption(r.ok ? "SCREENSHOT SENT TO THE LOG" : "SCREENSHOT FAILED", r.ok ? "live" : "error");
+      })
+      .catch(() => {
+        if (!auto) setCaption("SCREENSHOT FAILED", "error");
+      });
+  } catch {
+    if (!auto) setCaption("SCREENSHOT FAILED", "error");
+  }
+}
+
+shotBtn.addEventListener("click", () => captureShot(false));
+
 settingsBtn.addEventListener("click", () => {
   inputVoice.value = settings.voice;
   inputInstructions.value = settings.instructions;
@@ -596,6 +634,15 @@ async function boot() {
   const demoLips = new DemoLips((k, v) => stage.writeViseme(k, v));
   stage.attachDemoLips(demoLips);
   setDemoLips(demoLips);
+  // Auto-screenshot mid-speech (throttled) so the agent can see the mouth
+  // in motion without asking.
+  setSpeechStartHook(() => {
+    const now = Date.now();
+    if (now - lastAutoShot > 10000) {
+      lastAutoShot = now;
+      setTimeout(() => captureShot(true), 1200);
+    }
+  });
   try {
     await stage.init({
       onprogress: (ev) => {

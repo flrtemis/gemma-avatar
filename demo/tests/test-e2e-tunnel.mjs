@@ -1,0 +1,180 @@
+// E2E over the HTTP tunnel — the exact path the preview browser takes:
+// POST /api/session (frontend proxy) -> connect_url -> HttpTunnelSocket
+// (the real shim from src/s2s/ws-tunnel.js) -> /rt-poll + /rt-send ->
+// frontend tunnel -> WS bridge -> demo backend -> reply quoting the file.
+import { HttpTunnelSocket } from "/home/user/gemma-avatar/src/s2s/ws-tunnel.js";
+
+const BASE = "http://127.0.0.1:3000";
+const ORIGIN = "https://3000-iincsnl5c45rkt7z5tose.e2b.app";
+
+let pass = 0, fail = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) { pass++; console.log(`  ok  ${name}`); }
+  else { fail++; console.log(`FAIL  ${name}  ${detail}`); }
+};
+
+// 1) Session handshake exactly as the browser does it
+const resp = await fetch(`${BASE}/api/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Origin: ORIGIN },
+  body: "{}",
+});
+check("POST /api/session -> 200", resp.status === 200);
+const grant = await resp.json();
+console.log("      grant:", JSON.stringify(grant));
+check("grant points at the HTTP tunnel (relative /api/rt)",
+  grant.connect_url === "/api/rt", grant.connect_url);
+check("grant announces the demo voice (demo_voice: true)", grant.demo_voice === true, JSON.stringify(grant));
+
+// 1b) Standalone paperclip: conversation-style upload over proven relative POSTs
+const af = await fetch(`${BASE}/api/analyze-file`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Origin: ORIGIN },
+  body: JSON.stringify({
+    filename: "notes.txt",
+    mime_type: "text/plain",
+    file_data: Buffer.from("The secret code is BLUEBERRY-42.").toString("base64"),
+  }),
+});
+check("POST /api/analyze-file -> 200", af.status === 200);
+const afJson = await af.json();
+console.log("      analyze-file reply:", JSON.stringify(afJson.reply));
+check("STANDALONE PAPERCLIP: reply quotes the uploaded file contents",
+  (afJson.reply ?? "").includes("notes.txt") && (afJson.reply ?? "").includes("BLUEBERRY-42"),
+  JSON.stringify(afJson));
+
+// 1c) Trace endpoint swallows events (flight recorder channel)
+const tr = await fetch(`${BASE}/api/trace`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Origin: ORIGIN },
+  body: JSON.stringify({ tag: "selftest" }),
+});
+check("POST /api/trace -> 200", tr.status === 200);
+
+// 2) Drive the REAL HttpTunnelSocket against the in-sandbox equivalent URL
+async function tunnelSession(steps, base = "http://127.0.0.1:3000/api/rt") {
+  const events = [];
+  const sock = new HttpTunnelSocket(base);
+  const done = new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("timeout"), 20000);
+    sock.addEventListener("message", (e) => {
+      const ev = JSON.parse(e.data);
+      events.push(ev);
+      if (ev.type === "response.done") { clearTimeout(timer); resolve("done"); }
+    });
+    sock.addEventListener("error", () => { clearTimeout(timer); resolve("error"); });
+    sock.addEventListener("close", () => { clearTimeout(timer); resolve("close"); });
+  });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("tunnel open timeout")), 8000);
+    sock.addEventListener("open", () => { clearTimeout(t); resolve(); });
+    sock.addEventListener("error", (e) => { clearTimeout(t); reject(e.error ?? new Error("tunnel error")); });
+  });
+  for (const msg of steps) sock.send(JSON.stringify(msg));
+  const result = await done;
+  sock.close();
+  return { result, events };
+}
+
+const fileMsgs = [
+  { type: "session.update", session: { type: "realtime", voice: "af_bella", instructions: "hi", tools: [] } },
+  {
+    type: "conversation.item.create",
+    item: {
+      type: "message", role: "user",
+      content: [{
+        type: "input_file",
+        filename: "notes.txt",
+        file_data: Buffer.from("The secret code is BLUEBERRY-42.").toString("base64"),
+        mime_type: "text/plain",
+      }],
+    },
+  },
+  { type: "response.create" },
+];
+const { result, events } = await tunnelSession(fileMsgs);
+check("tunnel session ran to response.done", result === "done", result);
+const types = events.map((e) => e.type);
+check("session.created arrives over the tunnel", types.includes("session.created"));
+check("session.update acknowledged (session.updated)", types.includes("session.updated"));
+check("response.created present (client create-in-flight guard)", types.includes("response.created"));
+const transcript = events
+  .filter((e) => e.type === "response.audio_transcript.delta")
+  .map((e) => e.delta).join("");
+console.log("      transcript:", JSON.stringify(transcript));
+check("REPLY QUOTES THE UPLOADED FILE CONTENTS (end-to-end over HTTP tunnel)",
+  transcript.includes("notes.txt") && transcript.includes("BLUEBERRY-42"), transcript);
+check("audio deltas delivered over the tunnel", events.some((e) => e.type === "response.output_audio.delta"));
+const doneEv = events.find((e) => e.type === "response.done");
+check("response.done carries full transcript",
+  (doneEv?.response?.output?.[0]?.content?.[0]?.transcript ?? "").includes("BLUEBERRY-42"));
+
+// 3) Typed message
+const { result: r2, events: e2 } = await tunnelSession([
+  { type: "session.update", session: {} },
+  { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: "hello there" }] } },
+  { type: "response.create" },
+]);
+const t2 = e2.filter((e) => e.type === "response.audio_transcript.delta").map((e) => e.delta).join("");
+check("typed message gets a spoken reply over the tunnel", r2 === "done" && t2.includes("hello there"), t2);
+
+// 4) Garbage upload survives
+const { result: r3 } = await tunnelSession([
+  { type: "session.update", session: {} },
+  { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_file", filename: "bad.zip", file_data: "not-base64!!!", mime_type: "application/zip" }] } },
+  { type: "response.create" },
+]);
+check("garbage upload handled gracefully over the tunnel", r3 === "done", r3);
+
+// 5) DIRECT-MODE tunnel: the same shim against the demo backend itself, as if
+// the settings dialog pointed at https://<demo-host>/v1/realtime through a
+// proxy that drops WebSockets. No session POST — the tunnel IS the endpoint.
+const { result: r4, events: e4 } = await tunnelSession(
+  [
+    { type: "session.update", session: { type: "realtime", voice: "af_bella" } },
+    { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: "direct mode hello" }] } },
+    { type: "response.create" },
+  ],
+  "http://127.0.0.1:8765/v1/realtime",
+);
+const sc = e4.find((e) => e.type === "session.created");
+check("direct-mode tunnel: session.created announces demo_voice",
+  sc?.session?.demo_voice === true, JSON.stringify(sc?.session ?? {}));
+const t4 = e4.filter((e) => e.type === "response.audio_transcript.delta").map((e) => e.delta).join("");
+check("direct-mode tunnel: reply flows without any session POST",
+  r4 === "done" && t4.includes("direct mode hello"), `${r4} ${t4}`);
+
+// 6) AGENT RELAY: user words land in .convo/inbox.jsonl; agent replies in
+// .convo/outbox.jsonl are spoken as follow-up responses on live sessions.
+{
+  const fs = await import("node:fs");
+  const INBOX = "/home/user/gemma-avatar/.convo/inbox.jsonl";
+  const OUTBOX = "/home/user/gemma-avatar/.convo/outbox.jsonl";
+  const inboxRaw = fs.existsSync(INBOX) ? fs.readFileSync(INBOX, "utf8") : "";
+  check("relay: uploaded file text reaches the agent inbox",
+    inboxRaw.includes("BLUEBERRY-42"), "inbox lacks the upload");
+
+  const events = [];
+  const sock = new HttpTunnelSocket("http://127.0.0.1:3000/api/rt");
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("tunnel open timeout")), 8000);
+    sock.addEventListener("open", () => { clearTimeout(t); resolve(); });
+    sock.addEventListener("error", (e) => { clearTimeout(t); reject(e.error ?? new Error("tunnel error")); });
+  });
+  sock.addEventListener("message", (e) => events.push(JSON.parse(e.data)));
+  sock.send(JSON.stringify({ type: "session.update", session: {} }));
+  const marker = "RELAY SELF TEST - if you can hear this, the agent link is live";
+  fs.appendFileSync(OUTBOX, JSON.stringify({ text: marker }) + "\n");
+  const deadline = Date.now() + 10000;
+  const transcriptOf = (ev) => ev.response?.output?.[0]?.content?.[0]?.transcript ?? "";
+  while (Date.now() < deadline && !events.some((ev) => ev.type === "response.done" && transcriptOf(ev).includes("RELAY SELF TEST"))) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const hit = events.find((ev) => ev.type === "response.done" && transcriptOf(ev).includes("RELAY SELF TEST"));
+  check("relay: agent outbox reply is spoken as a follow-up response", Boolean(hit),
+    JSON.stringify(events.map((ev) => ev.type).slice(-8)));
+  sock.close();
+}
+
+console.log(`\nTunnel E2E tests: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

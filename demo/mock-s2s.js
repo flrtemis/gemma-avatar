@@ -1,0 +1,361 @@
+/**
+ * Demo speech-to-speech backend for the gemma-avatar preview.
+ *
+ * Speaks the same protocol slice as the real local_s2s_launcher.py backend,
+ * plus two preview-friendly extras:
+ *   POST /analyze-file  -> standalone upload analysis (session-less paperclip)
+ * Upload handling mirrors _file_to_supported_parts in local_s2s_launcher.py.
+ */
+const PORT = 8765;
+
+// Keep in sync with text_exts in local_s2s_launcher.py
+const TEXT_EXTS = new Set([".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx",
+  ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh"]);
+
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+// ── Agent relay ────────────────────────────────────────────────────────────
+// Everything the user says in the preview lands in .convo/inbox.jsonl (where
+// the human agent reads it); whatever the agent appends to
+// .convo/outbox.jsonl is spoken as a follow-up response on live sessions.
+import fs from "node:fs";
+import path from "node:path";
+
+const CONVO_DIR = process.env.CONVO_DIR || "/home/user/gemma-avatar/.convo";
+const INBOX = path.join(CONVO_DIR, "inbox.jsonl");
+const OUTBOX = path.join(CONVO_DIR, "outbox.jsonl");
+fs.mkdirSync(CONVO_DIR, { recursive: true });
+
+function logInbox(entry) {
+  try {
+    fs.appendFileSync(INBOX, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+    log(`inbox <- ${entry.kind}${entry.filename ? ` ${entry.filename}` : ""}: ${(entry.text ?? "").slice(0, 60)}…`);
+  } catch (e) {
+    log("inbox write failed:", e.message);
+  }
+}
+
+function grantFor() {
+  // Relative connect_url: the client's tunnel resolves it against the page's
+  // own origin, riding the same proxied channel as every working request.
+  const url = process.env.DEMO_CONNECT_URL || "/api/rt";
+  return {
+    session_id: `demo-${Date.now()}`,
+    connect_url: url,
+    websocket_url: url,
+    session_token: "demo-token",
+    pending_timeout_s: 60,
+    tier: "pro",
+    limited: false,
+    heartbeatSec: 0,
+    remainingSec: 86400,
+    // Announces the demo stand-in so the client adds a browser-spoken voice
+    // over the hum (real backends never send this).
+    demo_voice: true,
+  };
+}
+
+/** Mirror of _decode_upload_payload + _file_to_supported_parts (text branch). */
+function decodeUpload(part) {
+  const name = String(part.filename || "upload");
+  const mime = String(part.mime_type || "application/octet-stream").toLowerCase();
+  let raw = part.file_data;
+  if (typeof raw !== "string" || !raw) return null;
+  if (raw.startsWith("data:") && raw.includes(",")) raw = raw.split(",", 2)[1];
+  let data;
+  try { data = Buffer.from(raw, "base64"); } catch { return null; }
+  return { name, mime, data };
+}
+
+function fileToText(upload) {
+  const dot = upload.name.lastIndexOf(".");
+  const ext = dot >= 0 ? upload.name.slice(dot).toLowerCase() : "";
+  if (!upload.mime.startsWith("text/") && !TEXT_EXTS.has(ext)) return null;
+  let text = new TextDecoder("utf-8").decode(upload.data); // U+FFFD replaces bad bytes
+  if (text.length > 16000) text = text.slice(0, 16000) + "\n\n[truncated]";
+  return text;
+}
+
+function composeReply(items) {
+  const last = [...items].reverse().find((i) => i.role === "user");
+  const parts = last?.content ?? [];
+  const fileParts = parts.filter((p) => p.type === "input_file");
+  const textParts = parts.filter((p) => p.type === "input_text");
+  if (fileParts.length) {
+    const up = decodeUpload(fileParts[fileParts.length - 1]);
+    if (!up) return "That upload could not be decoded.";
+    log(`upload: name=${up.name} mime=${up.mime} bytes=${up.data.length}`);
+    const text = fileToText(up);
+    if (text !== null) {
+      const quote = text.trim().slice(0, 240);
+      return `I can see your file "${up.name}"! It is ${up.data.length} bytes of text. Here is what it says: ${quote}${text.trim().length > 240 ? " …" : ""}`;
+    }
+    return `I received your file "${up.name}" (${up.mime}, ${up.data.length} bytes), but this demo backend only reads text-like files.`;
+  }
+  if (textParts.length) {
+    return `You said: "${textParts.map((p) => p.text ?? "").join(" ")}". ` +
+      `I have relayed that to my handler — his reply will follow.`;
+  }
+  return `Hello! I have relayed your arrival to my handler — his reply will follow.`;
+}
+
+/** Quiet speech-like babble: PCM16 little-endian mono @ 16 kHz (OUTPUT_SAMPLE_RATE). */
+function babbleB64(frames, phase) {
+  const buf = new ArrayBuffer(frames * 2);
+  const v = new DataView(buf);
+  let ph = phase;
+  for (let i = 0; i < frames; i++) {
+    const env = Math.min(1, i / 320) * Math.min(1, (frames - i) / 320);
+    const f = 208 + 10 * Math.sin(2 * Math.PI * 4.7 * (ph / 16000));
+    const s = 0.55 * Math.sin(2 * Math.PI * f * (ph / 16000))
+            + 0.3 * Math.sin(2 * Math.PI * 2 * f * (ph / 16000))
+            + 0.15 * Math.sin(2 * Math.PI * 3 * f * (ph / 16000));
+    v.setInt16(i * 2, Math.round(s * env * 1500), true);
+    ph++;
+  }
+  return { b64: Buffer.from(buf).toString("base64"), phase: ph };
+}
+
+function streamReply(ws, state, reply) {
+  const rid = `resp_${Date.now()}`;
+  const itemId = `item_${Date.now()}`;
+  log(`reply (${rid}): ${reply.slice(0, 100)}${reply.length > 100 ? "…" : ""}`);
+  ws.send(JSON.stringify({ type: "response.created", response: { id: rid, status: "in_progress", output: [] } }));
+  ws.send(JSON.stringify({
+    type: "response.output_item.added", response_id: rid, output_index: 0,
+    item: { id: itemId, type: "message", role: "assistant", content: [] },
+  }));
+  ws.send(JSON.stringify({
+    type: "response.content_part.added", response_id: rid, item_id: itemId,
+    output_index: 0, content_index: 0,
+    part: { type: "output_audio", transcript: "" },
+  }));
+
+  const chunks = reply.match(/\S+\s*/g) ?? [reply];
+  const BATCH = 3; // words per tick
+  let i = 0, phase = 0;
+  const timer = setInterval(() => {
+    const batch = chunks.slice(i, i + BATCH).join("");
+    i += BATCH;
+    if (batch) {
+      ws.send(JSON.stringify({
+        type: "response.audio_transcript.delta", response_id: rid, item_id: itemId,
+        output_index: 0, content_index: 0, delta: batch,
+      }));
+      const audio = babbleB64(1760, phase); // ~110 ms
+      phase = audio.phase;
+      ws.send(JSON.stringify({ type: "response.output_audio.delta", response_id: rid, delta: audio.b64 }));
+    }
+    if (i >= chunks.length) {
+      clearInterval(timer);
+      ws.send(JSON.stringify({
+        type: "response.done",
+        response: {
+          id: rid, status: "completed",
+          output: [{ id: itemId, type: "message", role: "assistant",
+            content: [{ type: "output_audio", transcript: reply }] }],
+        },
+      }));
+      state.busy = false;
+      kick(state);
+    }
+  }, 110);
+}
+
+// ── Reply pump: one spoken response at a time per session ──────────────────
+// Sources: the instant auto-ack (composeReply on response.create) and the
+// agent's outbox replies (spoken as server-initiated follow-ups).
+const liveConns = new Set(); // { conn, state }
+
+function queueReply(state, text) {
+  if (typeof text === "string" && text.trim()) state.pendingReplies.push(text);
+}
+
+function kick(state) {
+  for (const e of liveConns) {
+    if (e.state !== state) continue;
+    if (state.busy || !state.pendingReplies.length) continue;
+    const text = state.pendingReplies.shift();
+    state.busy = true;
+    streamReply(e.conn, state, text);
+    break;
+  }
+}
+
+// Watch the agent's outbox; new lines are spoken on every live session.
+let outboxServed = 0;
+try {
+  outboxServed = fs.readFileSync(OUTBOX, "utf8").split("\n").filter(Boolean).length;
+} catch {
+  outboxServed = 0;
+}
+setInterval(() => {
+  let raw = "";
+  try { raw = fs.readFileSync(OUTBOX, "utf8"); } catch { return; }
+  const lines = raw.split("\n").filter(Boolean);
+  if (lines.length <= outboxServed) return;
+  // Hold replies until a session is connected — nothing gets lost while
+  // the user is away; it speaks when they come back.
+  if (liveConns.size === 0) return;
+  for (const line of lines.slice(outboxServed)) {
+    try {
+      const obj = JSON.parse(line);
+      if (typeof obj.text === "string" && obj.text.trim()) {
+        log(`agent reply -> speaking: ${obj.text.slice(0, 70)}…`);
+        for (const e of liveConns) {
+          queueReply(e.state, obj.text);
+          kick(e.state);
+        }
+      }
+    } catch {
+      /* skip malformed line */
+    }
+  }
+  outboxServed = lines.length;
+}, 700);
+
+/** Shared per-message handling for the WS path and the HTTP tunnel path. */
+function handleClientMessage(conn, state, ev) {
+  switch (ev.type) {
+    case "session.update":
+      conn.send(JSON.stringify({ type: "session.updated", session: ev.session ?? {} }));
+      break;
+    case "conversation.item.create": {
+      const item = ev.item;
+      if (item && item.role === "user") {
+        state.items.push(item);
+        const kinds = (item.content ?? []).map((p) => p.type).join(",");
+        log(`item.create: role=user parts=[${kinds}]`);
+        // Relay what was said (and any attached file's text) to the agent.
+        for (const p of item.content ?? []) {
+          if (p.type === "input_text" && p.text) {
+            logInbox({ kind: "text", text: String(p.text) });
+          } else if (p.type === "input_file") {
+            const up = decodeUpload(p);
+            const ftext = up ? fileToText(up) : null;
+            logInbox({ kind: "file", filename: up?.name ?? String(p.filename ?? "upload"),
+              text: ftext ?? "(binary or unreadable)" });
+          }
+        }
+      }
+      break;
+    }
+    case "input_audio_buffer.append":
+      state.appends++;
+      break;
+    case "response.create": {
+      queueReply(state, composeReply(state.items));
+      kick(state);
+      break;
+    }
+    default:
+      log("ignore", ev.type);
+  }
+}
+
+const SESSION_CREATED = (id) => JSON.stringify({
+  type: "session.created",
+  session: { id, modalities: ["text", "audio"], demo_voice: true },
+});
+
+// ── HTTP tunnel (direct-URL mode through proxies that drop WebSockets) ──
+// Same protocol as the frontend's HttpTunnelSocket: GET polls queued
+// messages, POST feeds one client message, DELETE closes. The sid appears in
+// the path (`/v1/realtime-<sid>.json`) — no query string.
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
+  "access-control-allow-headers": "content-type",
+};
+const tunnels = new Map(); // sid -> { outbox, ended, state }
+
+function tunnelSession(sid) {
+  let t = tunnels.get(sid);
+  if (!t) {
+    t = { outbox: [], ended: false, state: { items: [], appends: 0, busy: false, pendingReplies: [] } };
+    t.conn = { send: (s) => { if (!t.ended) t.outbox.push(s); } };
+    tunnels.set(sid, t);
+    t.outbox.push(SESSION_CREATED(`demo-${sid}`));
+    log(`tunnel[${sid}]: opened`);
+    liveConns.add({ conn: t.conn, state: t.state });
+  }
+  return t;
+}
+
+function tunnelHttp(req, url) {
+  const m = url.pathname.match(/^\/v1\/realtime-([A-Za-z0-9]+)\.json$/);
+  if (!m) return null;
+  const t = tunnelSession(m[1]);
+  if (req.method === "GET") {
+    return Response.json({ messages: t.outbox.splice(0), ended: t.ended }, { headers: CORS });
+  }
+  if (req.method === "POST") {
+    return req.json().catch(() => ({})).then((ev) => {
+      if (!t.ended) handleClientMessage(t.conn, t.state, ev);
+      return Response.json({ ok: true }, { headers: CORS });
+    });
+  }
+  if (req.method === "DELETE") {
+    t.ended = true;
+    log(`tunnel[${m[1]}]: closed`);
+    for (const e of liveConns) if (e.conn === t.conn) liveConns.delete(e);
+    setTimeout(() => tunnels.delete(m[1]), 30000);
+    return Response.json({ ok: true }, { headers: CORS });
+  }
+  return Response.json({ error: "method" }, { status: 405, headers: CORS });
+}
+
+Bun.serve({
+  port: PORT,
+  hostname: "0.0.0.0",
+  fetch(req, server) {
+    const url = new URL(req.url);
+    if (url.pathname === "/v1/realtime" && server.upgrade(req)) return;
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    const tunneled = tunnelHttp(req, url);
+    if (tunneled) return tunneled;
+    if (url.pathname === "/session" && req.method === "POST") {
+      const grant = grantFor();
+      log("POST /session ->", grant.connect_url);
+      return Response.json(grant, { headers: CORS });
+    }
+    if (url.pathname === "/analyze-file" && req.method === "POST") {
+      return req.json().catch(() => ({})).then((body) => {
+        const items = [{ role: "user", content: [{ type: "input_file", ...body }] }];
+        const reply = composeReply(items);
+        log(`POST /analyze-file -> ${body.filename} => ${reply.slice(0, 80)}…`);
+        // Relay the attachment (with its text) to the agent as well.
+        const up = decodeUpload({ filename: body.filename, mime_type: body.mime_type, file_data: body.file_data });
+        const ftext = up ? fileToText(up) : null;
+        logInbox({ kind: "file", filename: body.filename ?? "upload", text: ftext ?? "(binary or unreadable)" });
+        return Response.json({ reply }, { headers: CORS });
+      });
+    }
+    if (url.pathname.startsWith("/queue/")) {
+      const grant = grantFor();
+      if (req.method === "DELETE") return Response.json({ ok: true }, { headers: CORS });
+      log("GET /queue ->", grant.connect_url);
+      return Response.json(grant, { headers: CORS });
+    }
+    return Response.json({ ok: true, service: "demo-s2s", ws: "/v1/realtime", tunnel: "/v1/realtime-<sid>.json" }, { headers: CORS });
+  },
+  websocket: {
+    open(ws) {
+      ws.data = { items: [], appends: 0, busy: false, pendingReplies: [] };
+      log("ws: client connected");
+      ws.send(SESSION_CREATED("demo"));
+      liveConns.add({ conn: ws, state: ws.data });
+    },
+    message(ws, msg) {
+      let ev;
+      try { ev = JSON.parse(typeof msg === "string" ? msg : new TextDecoder().decode(msg)); } catch { return; }
+      handleClientMessage(ws, ws.data, ev);
+    },
+    close(ws) {
+      log("ws: client disconnected");
+      for (const e of liveConns) if (e.conn === ws) liveConns.delete(e);
+    },
+  },
+});
+
+log(`demo s2s backend listening on 0.0.0.0:${PORT} (ws: /v1/realtime)`);
