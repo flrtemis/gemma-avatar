@@ -7,7 +7,7 @@ lips.syncBoundary(0, 1000);
 lips.syncBoundary(5, 1000 + duration('baby') / 1.5);
 assert.equal(lips._baseRate, 1, 'Word learning does not alter the shared baseline');
 assert.equal(lips._rate, 1, 'Unrelated next word keeps baseline timing');
-assert.ok(lips._wordRates.get('baby') > 1);
+assert.equal(lips._wordRates.get('baby'), 1, 'Single observation does not change speed');
 const before = lips._baseRate;
 lips.syncBoundary(5, 5000);
 assert.equal(lips._baseRate, before, 'Duplicate offsets ignored');

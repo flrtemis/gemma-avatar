@@ -64,18 +64,27 @@ export class DemoLips {
     this._baseRate = 1;
     this._wordRates = new Map();
     this._voiceKey = "";
+    this._wordSamples = new Map();
+    this._boundaryCapable = false;
   }
 
   /** Begin animating for `text` (one utterance). */
   start(text, voiceKey = "") {
     if (voiceKey !== this._voiceKey) {
       this._wordRates.clear();
+      this._wordSamples.clear();
+      this._boundaryCapable = false;
       this._baseRate = 1;
       this._voiceKey = voiceKey;
     }
-    this._rate = this._baseRate;
+    this._rate = this._boundaryCapable ? 1 : this._baseRate;
     this._lastBoundary = null;
     this._sawBoundary = false;
+    this._paused = false;
+    this._gatePosition = this._boundaryCapable ? 0 : null;
+    this._gateWaitMs = 0;
+    this._holding = false;
+    this._adaptive = { accepted: 0, rejected: 0, gateHoldMs: 0, gateTimeouts: 0, corrections: 0 };
     this._text = text;
     this._frames = buildVisemeTimeline(text);
     this._estimate = this._frames.reduce((a, f) => a + f.ms, 0);
@@ -111,23 +120,47 @@ export class DemoLips {
   /** Re-anchor to an actual browser word boundary, when supported. */
   syncBoundary(charIndex, receivedAt = performance.now()) {
     if (!this._text || !Number.isInteger(charIndex) || charIndex < 0 || charIndex >= this._text.length) return;
-    this._sawBoundary = true;
     const previous = this._lastBoundary;
     // Ignore duplicate/backward offsets and event batches. Never learn from a
     // pause across punctuation or from the trailing silence of onend.
-    if (previous && charIndex <= previous.charIndex) return;
+    if (previous && (charIndex <= previous.charIndex || receivedAt < previous.at)) return;
+    // Accept actual token starts only, not offsets into a word.
+    if (!/^[a-z]/i.test(this._text.slice(charIndex)) || (charIndex > 0 && /[a-z']/i.test(this._text[charIndex - 1]))) return;
+    this._sawBoundary = true;
+    this._boundaryCapable = true;
+    this._adaptive.corrections++;
     if (previous) {
       const segment = this._text.slice(previous.charIndex, charIndex);
       const actualMs = receivedAt - previous.at;
       const predictedMs = buildVisemeTimeline(segment).reduce((sum, f) => sum + f.ms, 0);
       const word = segment.trim().toLowerCase();
       if (/^[a-z]+(?:'[a-z]+)*$/.test(word) && actualMs >= 70 && actualMs <= 1800 && predictedMs > 0) {
-        const observed = Math.min(1.8, Math.max(0.6, predictedMs / actualMs));
-        // Local evidence only: one word must not change another word's speed.
-        const old = this._wordRates.get(word) ?? 1;
-        this._wordRates.set(word, old * 0.5 + observed * 0.5);
-        if (this._wordRates.size > 256) this._wordRates.delete(this._wordRates.keys().next().value);
-      }
+        const observed = predictedMs / actualMs;
+        const samples = this._wordSamples.get(word) ?? [];
+        const sorted = [...samples].sort((a, b) => a - b);
+        const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : observed;
+        if (observed >= 0.65 && observed <= 1.55 &&
+            (samples.length < 3 || Math.abs(observed - median) <= median * 0.35)) {
+          samples.push(observed);
+          if (samples.length > 5) samples.shift();
+          this._wordSamples.set(word, samples);
+          const ordered = [...samples].sort((a, b) => a - b);
+          const middle = Math.floor(ordered.length / 2);
+          const robust = ordered.length % 2 ? ordered[middle] : (ordered[middle - 1] + ordered[middle]) / 2;
+          // Require repeat evidence. Blend confidence gradually; never transfer
+          // a word's timing to an unrelated word or abruptly change its speed.
+          const confidence = samples.length < 2 ? 0 : Math.min(0.75, samples.length / 8);
+          const target = 1 + (robust - 1) * confidence;
+          const old = this._wordRates.get(word) ?? 1;
+          this._wordRates.set(word, Math.max(old - 0.08, Math.min(old + 0.08, target)));
+          this._adaptive.accepted++;
+          if (this._wordSamples.size > 256) {
+            const oldest = this._wordSamples.keys().next().value;
+            this._wordSamples.delete(oldest);
+            this._wordRates.delete(oldest);
+          }
+        } else this._adaptive.rejected++;
+      } else this._adaptive.rejected++;
     }
     this._lastBoundary = { charIndex, at: receivedAt };
     const nextWord = /^[a-z]+(?:'[a-z]+)*/i.exec(this._text.slice(charIndex))?.[0].toLowerCase();
@@ -139,7 +172,20 @@ export class DemoLips {
       this._clock -= this._frames[this._index++].ms;
     }
     this.active = this._index < this._frames.length;
+    const nextMatch = /[a-z]+(?:'[a-z]+)*/gi;
+    nextMatch.lastIndex = charIndex;
+    nextMatch.exec(this._text);
+    const following = nextMatch.exec(this._text);
+    this._gatePosition = following
+      ? buildVisemeTimeline(this._text.slice(0, following.index)).reduce((sum, f) => sum + f.ms, 0)
+      : null;
+    this._gateWaitMs = 0;
+    this._holding = false;
   }
+
+  pause() { this._paused = true; this._lastBoundary = null; }
+  resume() { this._paused = false; this._lastBoundary = null; }
+  timingSummary() { return { ...this._adaptive, learnedWords: this._wordSamples.size }; }
 
   /** Cut everything (interruption / close). */
   stop() {
@@ -148,6 +194,11 @@ export class DemoLips {
     this._rate = 1;
     this._baseRate = 1;
     this._wordRates.clear();
+    this._wordSamples.clear();
+    this._boundaryCapable = false;
+    this._gatePosition = null;
+    this._holding = false;
+    this._paused = false;
     this._lastBoundary = null;
     this._silence();
   }
@@ -156,7 +207,26 @@ export class DemoLips {
   update(dtMs) {
     if (this.active) {
       if (!this._startedAt) this._startedAt = Date.now();
-      this._clock += dtMs * this._rate;
+      let advanceMs = this._paused ? 0 : dtMs * this._rate;
+      this._holding = false;
+      if (!this._paused && this._gatePosition !== null) {
+        const position = this._frames.slice(0, this._index).reduce((sum, f) => sum + f.ms, 0) + this._clock;
+        const remaining = Math.max(0, this._gatePosition - position);
+        if (advanceMs >= remaining) {
+          const waitMs = Math.max(0, dtMs - remaining / this._rate);
+          const allowance = Math.max(0, 240 - this._gateWaitMs);
+          const heldMs = Math.min(waitMs, allowance);
+          this._gateWaitMs += heldMs;
+          this._adaptive.gateHoldMs += heldMs;
+          advanceMs = remaining + Math.max(0, waitMs - heldMs) * this._rate;
+          this._holding = this._gateWaitMs < 240;
+          if (!this._holding) {
+            this._gatePosition = null;
+            this._adaptive.gateTimeouts++;
+          }
+        }
+      }
+      this._clock += advanceMs;
       // Advance to the frame under the clock.
       while (this._index < this._frames.length && this._clock >= this._frames[this._index].ms) {
         this._clock -= this._frames[this._index].ms;
@@ -165,7 +235,7 @@ export class DemoLips {
       this._targets.clear();
       if (this._index < this._frames.length) {
         const key = this._frames[this._index].key;
-        if (key) this._targets.set(key, 1);
+        if (key && !this._holding && !this._paused) this._targets.set(key, 1);
       } else {
         this.active = false;
       }
@@ -378,7 +448,7 @@ function _speak(text) {
       finished = true;
       report(phase, {
         durationMs: startedAt === null ? null : Math.round(performance.now() - startedAt),
-        boundaryCount, pauseCount, samples, ...extra,
+        boundaryCount, pauseCount, samples, adaptive: _lips?.timingSummary() ?? null, ...extra,
       });
     };
     // The lip timeline is bracketed by the utterance's real boundaries, so
@@ -405,7 +475,8 @@ function _speak(text) {
       });
       _lips?.syncBoundary(event.charIndex, performance.now());
     };
-    u.onpause = () => { pauseCount++; if (_lips) _lips._lastBoundary = null; };
+    u.onpause = () => { pauseCount++; _lips?.pause(); };
+    u.onresume = () => _lips?.resume();
     u.onend = () => { finish("end"); _lips?.endUtterance(); };
     u.onerror = event => { finish("error", { error: String(event.error ?? "unknown") }); _lips?.endUtterance(); };
     window.speechSynthesis.speak(u);
