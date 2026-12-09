@@ -18,7 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
-import { speakDemoText } from "./demo-voice.js";
+import { speakDemoText, DemoLips, setDemoLips } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -590,6 +590,12 @@ async function boot() {
 
   setCaption("WAKING HER UP…");
   setMainButton("busy", "Loading…");
+  // Demo lip-sync engine: drives the mouth from the words the browser voice
+  // is speaking (speechSynthesis audio cannot feed HeadAudio through the
+  // Web Audio graph, so the visemes are computed from text instead).
+  const demoLips = new DemoLips((k, v) => stage.writeViseme(k, v));
+  stage.attachDemoLips(demoLips);
+  setDemoLips(demoLips);
   try {
     await stage.init({
       onprogress: (ev) => {

@@ -105,7 +105,7 @@ import {
   trimTrailingSlash,
 } from "./codec.js";
 import { HttpTunnelSocket } from "./ws-tunnel.js";
-import { speakDemoDelta, flushDemoSpeech, stopDemoSpeech } from "../demo-voice.js";
+import { speakDemoDelta, flushDemoSpeech, stopDemoSpeech, demoSpeechAvailable } from "../demo-voice.js";
 
 /** Build an Error carrying a `code` (and optional extra fields) so callers can
  *  branch on the failure kind: "limit" | "queue-full" | "queue-expired" | "aborted".
@@ -886,6 +886,10 @@ export class S2sWsRealtimeClient extends EventTarget {
   _pushAudioDelta(b64) {
     if (!this._playbackNode) return;
     if (!b64) return;
+    // Demo voice mode: the synthetic hum is replaced by the browser-spoken
+    // voice + text-driven lips — don't play it (kept as a fallback when
+    // speechSynthesis is unavailable).
+    if (this._demoVoice && demoSpeechAvailable()) return;
     const bytes = base64ToBytes(b64);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const samples = new Float32Array(bytes.byteLength / 2);

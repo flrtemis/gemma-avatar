@@ -5,17 +5,191 @@
  * (`demo_voice: true` in the grant or session.created). Real backends ship
  * their own audio, so everything here stays dormant for them.
  *
- * The transcript still streams to the subtitles as always; this only adds
- * an audible voice over the demo's soft hum (which keeps driving the
- * audio-derived lip-sync).
+ * Lip-sync: since speechSynthesis output cannot be tapped into the Web Audio
+ * graph (HeadAudio derives visemes from played audio), demo mode drives the
+ * mouth directly from the WORDS being spoken — a text-to-viseme timeline per
+ * utterance, eased through the avatar's morph targets. The timeline starts at
+ * each utterance's onstart and is re-synced at every sentence boundary.
  */
 
 let pending = "";
+let _lips = null;
 
 export function demoSpeechAvailable() {
   return typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 }
 
+/** Wire the avatar-side lip driver (see DemoLips) into the speaking pipeline. */
+export function setDemoLips(lips) {
+  _lips = lips;
+}
+
+/**
+ * Text-to-viseme lip driver. `setViseme(key, value)` writes one morph target
+ * (avatar's HeadAudio keys: viseme_aa … viseme_CH). Call `update(dtMs)` every
+ * frame; `start(text)`/`endUtterance()` bracket each spoken utterance.
+ */
+export class DemoLips {
+  /** @param {(key: string, value: number) => void} setViseme */
+  constructor(setViseme) {
+    this._set = setViseme;
+    this.active = false;
+    this._frames = []; // [{ key, ms }] timeline of viseme targets
+    this._clock = 0; // ms into the timeline
+    this._index = 0;
+    this._targets = new Map(); // key -> target value (0..1)
+    this._current = new Map(); // key -> eased value
+    this._startedAt = 0;
+    this._estimate = 0;
+    this._rate = 1; // adaptive: timeline speed multiplier
+  }
+
+  /** Begin animating for `text` (one utterance). */
+  start(text) {
+    this._frames = buildVisemeTimeline(text);
+    this._estimate = this._frames.reduce((a, f) => a + f.ms, 0);
+    this._clock = 0;
+    this._index = 0;
+    this._startedAt = 0;
+    this.active = this._frames.length > 0;
+    if (!this.active) this._silence();
+  }
+
+  /** Utterance finished: snap to rest and adapt the rate to real speech. */
+  endUtterance() {
+    if (this.active && this._startedAt && this._estimate > 0) {
+      const actual = Date.now() - this._startedAt;
+      if (actual > 200) {
+        this._rate = Math.min(1.8, Math.max(0.6, actual / this._estimate));
+      }
+    }
+    this.active = false;
+    this._frames = [];
+    this._silence();
+  }
+
+  /** Cut everything (interruption / close). */
+  stop() {
+    this.active = false;
+    this._frames = [];
+    this._rate = 1;
+    this._silence();
+  }
+
+  /** @param {number} dtMs frame delta */
+  update(dtMs) {
+    if (this.active) {
+      if (!this._startedAt) this._startedAt = Date.now();
+      this._clock += dtMs * this._rate;
+      // Advance to the frame under the clock.
+      while (this._index < this._frames.length && this._clock >= this._frames[this._index].ms) {
+        this._clock -= this._frames[this._index].ms;
+        this._index++;
+      }
+      this._targets.clear();
+      if (this._index < this._frames.length) {
+        const key = this._frames[this._index].key;
+        if (key) this._targets.set(key, 1);
+      } else {
+        this.active = false;
+      }
+    }
+    // Ease every known morph toward its target (HeadAudio-style), write out.
+    const keys = new Set([...this._targets.keys(), ...this._current.keys()]);
+    for (const key of keys) {
+      const target = this._targets.get(key) ?? 0;
+      const cur = this._current.get(key) ?? 0;
+      // Simple linear ease toward target (rise fast, fall slower).
+      const step = target > cur ? Math.min(target - cur, dtMs / 50) : Math.max(target - cur, -dtMs / 80);
+      const value = cur + step;
+      this._current.set(key, value);
+      if (value > 0.001 || cur > 0.001) this._set(key, value);
+      if (value <= 0.001 && target === 0) this._current.delete(key);
+    }
+  }
+
+  _silence() {
+    for (const key of [...this._current.keys()]) {
+      this._current.set(key, 0);
+      this._set(key, 0);
+    }
+    this._current.clear();
+    this._targets.clear();
+    this._startedAt = 0;
+  }
+}
+
+// ── Grapheme → viseme mapping (Oculus set, same keys HeadAudio emits) ──────
+const VOWELS = {
+  a: "viseme_aa", e: "viseme_E", i: "viseme_I", y: "viseme_I",
+  o: "viseme_O", u: "viseme_U",
+};
+const CONSONANTS = {
+  b: "viseme_PP", m: "viseme_PP", p: "viseme_PP",
+  f: "viseme_FF", v: "viseme_FF",
+  s: "viseme_SS", z: "viseme_SS", x: "viseme_SS",
+  c: "viseme_SS", // default 'c' — close enough without a phonetic pass
+  t: "viseme_DD", d: "viseme_DD", n: "viseme_nn", l: "viseme_RR",
+  r: "viseme_RR", k: "viseme_kk", g: "viseme_kk", q: "viseme_kk",
+  h: "viseme_aa", w: "viseme_U", j: "viseme_CH",
+};
+const DIGRAPHS = [
+  ["th", "viseme_TH"], ["sh", "viseme_CH"], ["ch", "viseme_CH"],
+  ["oo", "viseme_U"], ["ee", "viseme_E"], ["ea", "viseme_E"],
+  ["ou", "viseme_U"], ["ai", "viseme_E"], ["ay", "viseme_E"],
+  ["ph", "viseme_FF"], ["ng", "viseme_nn"],
+];
+
+function syllables(word) {
+  // Split into vowel-group chunks: each chunk = leading consonants + vowel run.
+  const chunks = [];
+  let cur = "";
+  let hasVowel = false;
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    const isVowel = ch in VOWELS;
+    cur += ch;
+    if (isVowel) hasVowel = true;
+    else if (hasVowel) {
+      chunks.push(cur);
+      cur = "";
+      hasVowel = false;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks.length ? chunks : [word];
+}
+
+function chunkViseme(chunk) {
+  // Leading consonant(s) get a short shape; the vowel nucleus dominates.
+  const letters = chunk.toLowerCase();
+  for (const [dg, key] of DIGRAPHS) {
+    if (letters.includes(dg)) return key;
+  }
+  for (const ch of letters) {
+    if (ch in VOWELS) return VOWELS[ch];
+  }
+  for (const ch of letters) {
+    if (ch in CONSONANTS) return CONSONANTS[ch];
+  }
+  return "viseme_aa";
+}
+
+/** Build a [{key, ms}] timeline for `text` — silence between words. */
+export function buildVisemeTimeline(text) {
+  const frames = [];
+  const words = String(text ?? "").split(/\s+/).filter(Boolean);
+  for (const word of words) {
+    const chunks = syllables(word.replace(/[^a-zA-Z']/g, "") || "ah");
+    for (const chunk of chunks) {
+      frames.push({ key: chunkViseme(chunk), ms: 150 });
+    }
+    frames.push({ key: null, ms: 80 }); // word gap (rest)
+  }
+  return frames;
+}
+
+// ── Speaking pipeline ─────────────────────────────────────────────────────
 /** Feed incremental transcript text; completed sentences are spoken as they finish. */
 export function speakDemoDelta(delta) {
   if (!demoSpeechAvailable() || !delta) return;
@@ -40,6 +214,7 @@ export function flushDemoSpeech() {
 /** Stop speaking immediately (interruption / close). */
 export function stopDemoSpeech() {
   pending = "";
+  _lips?.stop();
   if (!demoSpeechAvailable()) return;
   try {
     window.speechSynthesis.cancel();
@@ -60,6 +235,11 @@ function _speak(text) {
     const u = new SpeechSynthesisUtterance(text);
     u.rate = 1;
     u.pitch = 1;
+    // The lip timeline is bracketed by the utterance's real boundaries, so
+    // the mouth follows THIS sentence even when the queue is busy.
+    u.onstart = () => _lips?.start(text);
+    u.onend = () => _lips?.endUtterance();
+    u.onerror = () => _lips?.endUtterance();
     window.speechSynthesis.speak(u);
   } catch {
     /* ignore */

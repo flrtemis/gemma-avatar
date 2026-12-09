@@ -50,6 +50,8 @@ export class AvatarStage {
     this.head = null;
     /** @type {any | null} */
     this._headaudio = null;
+    /** @type {any | null} Demo lip driver (browser-spoken voice mode). */
+    this._demoLips = null;
     this._lastSpeechEnded = 0;
   }
 
@@ -105,11 +107,17 @@ export class AvatarStage {
     head.audioSpeechGainNode.connect(headaudio);
 
     // Detected visemes → morph targets, applied inside the render loop.
+    // When the demo lip engine is active (browser-spoken voice mode) it owns
+    // the mouth — HeadAudio's input would be silence there anyway.
     headaudio.onvalue = (key, value) => {
+      if (this._demoLips?.active) return;
       const mt = head.mtAvatar?.[key];
       if (mt) Object.assign(mt, { newvalue: value, needsUpdate: true });
     };
-    head.opt.update = headaudio.update.bind(headaudio);
+    head.opt.update = (dt) => {
+      headaudio.update(dt);
+      this._demoLips?.update(dt);
+    };
 
     // Utterance boundaries: after a real pause, re-engage the user — eye
     // contact plus conversational hand movement (same trick as the demo).
@@ -134,6 +142,17 @@ export class AvatarStage {
   /** Where the s2s client should route the TTS playback signal. */
   get voiceSink() {
     return this.head?.audioAnalyzerNode ?? null;
+  }
+
+  /** Write one viseme morph target (used by the demo lip-sync engine). */
+  writeViseme(key, value) {
+    const mt = this.head?.mtAvatar?.[key];
+    if (mt) Object.assign(mt, { newvalue: value, needsUpdate: true });
+  }
+
+  /** Attach the demo lip driver; while it is active it owns the mouth. */
+  attachDemoLips(lips) {
+    this._demoLips = lips;
   }
 
   /** Resume audio + animation from within a user gesture (iOS requirement). */
