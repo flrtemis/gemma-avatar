@@ -132,7 +132,11 @@ export class DemoLips {
       const target = this._targets.get(key) ?? 0;
       const cur = this._current.get(key) ?? 0;
       // Simple linear ease toward target (rise fast, fall slower).
-      const step = target > cur ? Math.min(target - cur, dtMs / 50) : Math.max(target - cur, -dtMs / 80);
+      // A closed-lip consonant must not retain an overlapping open vowel.
+      const closingLips = this._targets.has("viseme_PP");
+      const riseMs = key === "viseme_PP" ? 25 : 40;
+      const fallMs = closingLips ? 25 : 65;
+      const step = target > cur ? Math.min(target - cur, dtMs / riseMs) : Math.max(target - cur, -dtMs / fallMs);
       const value = cur + step;
       this._current.set(key, value);
       if (value > 0.001 || cur > 0.001) this._set(key, value);
@@ -172,51 +176,46 @@ const DIGRAPHS = [
   ["ph", "viseme_FF"], ["ng", "viseme_nn"],
 ];
 
-function syllables(word) {
-  // Split into vowel-group chunks: each chunk = leading consonants + vowel run.
-  const chunks = [];
-  let cur = "";
-  let hasVowel = false;
-  for (let i = 0; i < word.length; i++) {
-    const ch = word[i];
-    const isVowel = ch in VOWELS;
-    cur += ch;
-    if (isVowel) hasVowel = true;
-    else if (hasVowel) {
-      chunks.push(cur);
-      cur = "";
-      hasVowel = false;
-    }
-  }
-  if (cur) chunks.push(cur);
-  return chunks.length ? chunks : [word];
-}
-
-function chunkViseme(chunk) {
-  // Leading consonant(s) get a short shape; the vowel nucleus dominates.
-  const letters = chunk.toLowerCase();
-  for (const [dg, key] of DIGRAPHS) {
-    if (letters.includes(dg)) return key;
-  }
-  for (const ch of letters) {
-    if (ch in VOWELS) return VOWELS[ch];
-  }
-  for (const ch of letters) {
-    if (ch in CONSONANTS) return CONSONANTS[ch];
-  }
-  return "viseme_aa";
-}
-
-/** Build a [{key, ms}] timeline for `text` — silence between words. */
+/**
+ * Ordered English spelling-to-mouth approximation, NOT a phoneme recognizer.
+ * Preserve visible consonants instead of collapsing a syllable to its vowel.
+ */
 export function buildVisemeTimeline(text) {
   const frames = [];
-  const words = String(text ?? "").split(/\s+/).filter(Boolean);
-  for (const word of words) {
-    const chunks = syllables(word.replace(/[^a-zA-Z']/g, "") || "ah");
-    for (const chunk of chunks) {
-      frames.push({ key: chunkViseme(chunk), ms: 150 });
+  const words = String(text ?? "").match(/[a-z]+(?:'[a-z]+)*|[,.!?;:]+/gi) ?? [];
+  for (const token of words) {
+    if (/^[,.!?;:]/.test(token)) {
+      frames.push({ key: null, ms: /[.!?]/.test(token) ? 150 : 85 });
+      continue;
     }
-    frames.push({ key: null, ms: 80 }); // word gap (rest)
+    const word = token.toLowerCase();
+    for (let i = 0; i < word.length;) {
+      const ch = word[i];
+      if (ch === "'") { i++; continue; }
+      const pair = word.slice(i, i + 2);
+      // Common silent letters. These are limited spelling rules, not a lexicon.
+      if ((i === 0 && /^(kn|gn|wr)$/.test(pair)) ||
+          (ch === "e" && i === word.length - 1 && word.length > 3 && !/le$/.test(word))) {
+        i++; continue;
+      }
+      const digraph = DIGRAPHS.find(([letters]) => letters === pair);
+      let key;
+      let ms;
+      if (digraph) {
+        key = digraph[1];
+        ms = /[aeiou]/.test(pair[0]) ? 105 : 65;
+        i += 2;
+      } else {
+        key = VOWELS[ch] ?? CONSONANTS[ch];
+        if (ch === "c") key = /[eiy]/.test(word[i + 1] ?? " ") ? "viseme_SS" : "viseme_kk";
+        ms = ch in VOWELS ? 95 : key === "viseme_PP" ? 75 : 50;
+        // A doubled consonant is one sustained articulation, not two closures.
+        if (!(ch in VOWELS) && word[i + 1] === ch) { ms += 15; i++; }
+        i++;
+      }
+      if (key) frames.push({ key, ms });
+    }
+    frames.push({ key: null, ms: 35 });
   }
   return frames;
 }
