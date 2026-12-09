@@ -104,9 +104,11 @@
           </label>
           <fieldset id="tab-audio-experiment">
             <legend>Optional local tab-audio experiment</legend>
-            <p>Select this exact preview tab and enable tab audio. No microphone, audio files or audio uploads. The browser also grants a video track for source verification; this experiment never reads or renders its pixels.</p>
-            <a id="capture-open-tab" target="_blank" rel="noopener">Open preview in its own tab</a>
-            <button type="button" id="capture-start">Choose preview tab &amp; check audio</button>
+            <p>No separate tab needed. Select the Arena browser tab and enable tab audio in Edge’s chooser. No microphone request, audio files or audio uploads. A required video track is used only for source metadata; its pixels are never read.</p>
+            <label class="check-row"><input type="checkbox" id="capture-selected-tab" />
+              I allow local analysis of audio from the browser tab I select, including other Arena audio—not only the avatar panel.
+            </label>
+            <button type="button" id="capture-start">Choose browser tab &amp; check audio</button>
             <button type="button" id="capture-use" disabled>Try audio-driven mouth shapes</button>
             <button type="button" id="capture-stop" disabled>Stop local capture</button>
             <p id="capture-status" role="status" aria-live="polite">Off. Capture requires a fresh explicit browser permission.</p>

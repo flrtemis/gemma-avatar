@@ -1,78 +1,95 @@
 # Explicitly authorized browser-local tab-audio experiment
 
-Off by default. Never starts on load, refresh, session start or saved settings.
-A button gesture and a fresh browser chooser are required. This experiment does
-not call getUserMedia, MediaRecorder, fetch, WebSocket or any upload API. It does
-not save PCM, recordings or capture-derived profiles. Existing conversation
-transport, microphone features, transcript logs and screenshots are separate;
-this experiment does not start microphone capture or change those permissions.
+Off by default. A button gesture and Edge's native chooser are required. The
+user expanded consent to available methods after the exact-preview-only route
+proved incompatible with the preview host's standalone-tab restriction.
 
-## Procedure
+## In-Arena workflow
 
-1. Open the experimental preview as a standalone browser tab. The embedded Arena
-   preview cannot establish the required top-level capture identity. Settings
-   includes **Open preview in its own tab**. If using a second preview, mute the
-   original tab before testing so two spoken replies are not heard together.
-2. Settings → Optional local tab-audio experiment → **Choose preview tab & check
-   audio**. In Edge's chooser select THIS exact preview tab, with tab audio on.
-3. The app verifies `displaySurface === browser` and a unique same-origin Capture
-   Handle belonging to this exact document. If verification, API support, tab
-   audio or permission is missing it stops all returned tracks and refuses to
-   process them. Never select a screen, window or broader system source.
-4. Keep the capture running, close Settings and obtain a short handler reply.
-   The local meter reports whether an audio signal was detected. No signal
-   within 45 seconds stops capture. A signal is evidence of sound on the
-   selected tab, NOT proof that the signal is Ava or that synchronization works.
-5. Once a signal is detected, optionally click **Try audio-driven mouth shapes**.
-   This attaches captured audio to the repo's existing local HeadAudio model.
-   It has zero output channels: captured audio is never replayed into speakers,
-   avoiding an echo/feedback loop. Ava still speaks via browser synthesis.
-6. **Stop local capture**, browser Stop sharing, source identity change, ended
-   tracks, session close/error, page exit or a five-minute experiment limit
-   stop all tracks, disconnect nodes and restore the text-based mouth path.
+1. Use the **Local Audio Experiment** live preview inside Arena. No standalone
+   preview tab is needed.
+2. Settings → Optional local tab-audio experiment: explicitly check the notice
+   allowing local analysis of the **browser tab you select, including other
+   Arena audio**, not just the avatar panel. This checkbox is never prechecked
+   or remembered across refreshes.
+3. Click **Choose browser tab & check audio**. Select the Arena tab with tab
+   audio enabled in Edge's native chooser. The app cannot choose it for you.
+4. Close Settings, obtain a short handler reply, then inspect the local signal
+   status. A signal only proves sound exists on the selected tab; it does not
+   identify Ava or certify synchronization.
+5. Once a signal exists, optionally click **Try audio-driven mouth shapes**.
+6. **Stop local capture** restores text-based mouth animation.
 
-The display-capture API requires a video track to verify the source. No video
-frames are read, rendered, encoded or saved by this experiment. Track metadata
-and capture-handle changes are used for verification. The video track remains
-live so identity can be checked throughout capture. Browser permission UI may
-therefore say screen/tab sharing, not audio-only. Do not proceed if that is not
-acceptable. If the browser cannot verify the exact preview tab, there is no
-less-restricted fallback.
+The broader mode trusts your tab selection. It verifies browser-tab surface
+and an audio track but **does not claim exact-preview or exact-current-tab
+identity verification**. It may receive other sounds from the selected tab.
+Screens/windows are refused and all returned tracks are stopped. System audio
+is excluded in the request. Source switching is requested disabled, but browser
+hints cannot substitute for user selection or enforce iframe-only audio.
+
+If the broader checkbox is not checked, the original strict Capture Handle path
+remains available on compatible top-level deployments. It requires a unique
+same-origin identity for the exact document; embedded callers cannot use it.
+The app never silently falls back from strict to broader capture.
+
+## Host constraints and diagnostics
+
+Initialization logs `capture-capability`: display-media API availability,
+top-level/embedded state, and the embedding policy's display-capture permission
+when the API exposes it. `capture-result` logs success or the permission/error
+result. No captured samples or level measurements are sent in these logs.
+
+If Arena's iframe permissions policy blocks display capture, the app reports
+that directly. It cannot override the host's policy. Additional site permission
+clicking will not repair missing host delegation. If policy inspection is
+unavailable, attempting the native chooser may still fail with NotAllowedError.
+No browser-policy bypass, screen-capture fallback or permission bypass exists.
+
+## Privacy and cleanup
+
+This experiment never calls getUserMedia, MediaRecorder, fetch, WebSocket or any
+upload API. It does not save PCM, recordings or capture-derived profiles. Existing
+conversation transport/microphone features, transcript logs and screenshots are
+separate; this feature does not start microphone capture. Metadata diagnostics
+are sent by the existing app logger, not audio data.
+
+The display-capture API also grants a video track. No frames are read, rendered,
+encoded or saved by this experiment. Source metadata is checked throughout
+capture. The browser's sharing indicator therefore may mention tab/screen
+sharing, not audio-only.
+
+Browser Stop sharing, ended tracks, changed/invalid source metadata, session
+close/error, page exit or a five-minute limit stop all tracks and disconnect
+nodes. Forty-five seconds with no detected signal also stops capture. Capture
+is never automatically restarted.
 
 ## Model and limitations
 
-HeadAudio's bundled English model is an **audio-to-viseme classifier**, not a
-text/audio forced aligner. It estimates mouth shapes from incoming sound in a
-local AudioWorklet. It does not generate exact phoneme timestamps, reason about
-why a result looks good, or automatically certify an improvement. Capture and
-classification introduce latency. Since Ava's audio plays directly through the
-browser, this code cannot delay or reschedule it to compensate for that latency.
+Captured audio feeds the repository's existing local HeadAudio **audio-to-viseme
+classifier**, not a forced aligner. It estimates mouth shapes in a local
+AudioWorklet. It has zero output channels, so captured audio is never replayed
+into speakers. Ava continues speaking normally through browser synthesis.
 
-Browser/OS combinations may omit speechSynthesis audio from tab capture, and
-embedding/permissions policies may block capture completely. No claim is made
-that Edge supplies Ava's audio until the user verifies a signal during speech.
-No server-side unit test can establish that capability for the user's browser.
+Capture and inference add latency. The code does not delay or reschedule Ava to
+compensate. Browser/OS combinations may omit speechSynthesis audio entirely.
+Neither permission nor passing mocked tests proves that Edge captures Ava.
 
-While audio-driven mouth mode is active, text timing continues to be computed
-but does not drive the mouth. Saving text-timing approvals is disabled because
-visible changes in that mode must not be attributed to text calibration.
-Audio-derived learning is not persisted. Stop capture before evaluating and
-approving text-timing candidates. Existing approved timing profiles are untouched.
+While audio-driven mouth mode is active, text timing is still computed but does
+not drive the mouth. Saving text-timing approvals is disabled so an audio-model
+improvement is not incorrectly attributed to text calibration. No audio-derived
+learning is persisted; existing approved timing remains untouched.
 
 ## Validation
 
-- `node demo/tests/test-tab-audio.mjs`: exact identity checks, rejection of
-  wrong sources/missing audio/unsupported APIs, cancellation, cleanup, signal
-  gating and silent timeout. Mocks do not prove real browser capture support.
-- `node demo/tests/test-capture-routing.mjs`: tests actual avatar methods for
-  exclusive input routing and restoration, including attachment failures.
-- Production Bun build and existing profile/lip/controller/DOM suites.
+- `node demo/tests/test-tab-audio.mjs`: strict identity checks, expanded-consent
+  embedded mode, rejection of screens/windows/missing audio, cancellation,
+  cleanup, signal gating and silence timeout.
+- `node demo/tests/test-capture-routing.mjs`: actual avatar routing methods,
+  exclusive mouth ownership, no speaker output and failure/stop restoration.
+- `node demo/tests/test-capture-ui.mjs`: explicit consent, no startup capture,
+  embedding-policy refusal and diagnostics (requires jsdom).
+- Production build and existing profile/controller/lip/DOM suites.
 
-## Current-session migration
-
-The original running preview predates approved-profile persistence. A separate
-experimental preview can be started without restarting it. It cannot extract
-that old tab's in-memory timing automatically. New approved profiles are stored
-in the experimental browser origin; they are not shared with the original
-origin. Keep those limitations explicit rather than claiming old observations
-were migrated.
+The original preview remains running independently. The experimental preview has
+separate browser-origin storage; it cannot retroactively recover the original
+tab's unsaved in-memory observations.

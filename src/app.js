@@ -602,7 +602,14 @@ const captureStart = document.querySelector("#capture-start");
 const captureUse = document.querySelector("#capture-use");
 const captureStop = document.querySelector("#capture-stop");
 const captureStatus = document.querySelector("#capture-status");
-document.querySelector("#capture-open-tab").href = location.href;
+const captureConsent = document.querySelector("#capture-selected-tab");
+const capturePolicy = document.permissionsPolicy ?? document.featurePolicy;
+const capturePolicyAllowed = capturePolicy?.allowsFeature?.("display-capture") ?? null;
+trace("capture-capability", {
+  topLevel: window.top === window.self,
+  displayMediaAvailable: !!navigator.mediaDevices?.getDisplayMedia,
+  displayCapturePolicyAllowed: capturePolicyAllowed,
+});
 const tabAudioExperiment = new TabAudioExperiment({
   attachAudio: source => {
     stage.attachCapturedLipAudio(source);
@@ -621,8 +628,17 @@ const tabAudioExperiment = new TabAudioExperiment({
 });
 captureStart.addEventListener("click", async () => {
   captureStart.disabled = true; captureStop.disabled = false;
-  try { await tabAudioExperiment.start(stage.audioCtx); }
-  catch (error) { captureStatus.textContent = error.message; }
+  try {
+    if (capturePolicyAllowed === false) throw new Error("Arena’s embedding policy blocks display capture in this preview. This requires host permission delegation, not a browser setting you can fix.");
+    await tabAudioExperiment.start(stage.audioCtx, { allowSelectedBrowserTab: captureConsent.checked });
+    trace("capture-result", { active: !!tabAudioExperiment.stream, selectedTabMode: tabAudioExperiment.selectedTabMode });
+  }
+  catch (error) {
+    captureStatus.textContent = error.name === "NotAllowedError"
+      ? "Capture was denied or blocked by browser/embedding policy. No audio is being processed."
+      : error.message;
+    trace("capture-result", { active: false, errorName: error.name, message: captureStatus.textContent });
+  }
   finally { captureStart.disabled = false; captureStop.disabled = !tabAudioExperiment.stream; }
 });
 captureUse.addEventListener("click", () => {

@@ -32,10 +32,10 @@ function setup(overrides = {}) {
 }
 try {
   let experiment = setup({ topLevel: false });
-  await assert.rejects(() => experiment.start(context), /own tab/);
+  await assert.rejects(() => experiment.start(context), /explicitly allow/);
   assert.equal(captures, 0);
   experiment = setup({ mediaDevices: {} });
-  await assert.rejects(() => experiment.start(context), /cannot verify/);
+  await assert.rejects(() => experiment.start(context), /does not expose/);
   assert.equal(captures, 0);
   experiment = setup(); surface = 'monitor';
   await assert.rejects(() => experiment.start(context), /exact preview/);
@@ -77,6 +77,19 @@ try {
   const pending = experiment.start(context);
   experiment.stop(); resolvePicker(stream); await pending;
   assert.equal(video.stops, 1); assert.equal(audio.stops, 1);
+  // Explicit expanded consent supports an embedded caller without Capture Handle.
+  experiment = setup({ topLevel: false });
+  video.getCaptureHandle = undefined;
+  await experiment.start(context, { allowSelectedBrowserTab: true });
+  assert.equal(experiment.selectedTabMode, true);
+  assert.ok(experiment.stream);
+  experiment.stop();
+  // The broader mode still refuses windows/screens and absent tab audio.
+  experiment = setup({ topLevel: false }); surface = 'window';
+  await assert.rejects(() => experiment.start(context, { allowSelectedBrowserTab: true }), /browser tab/);
+  assert.equal(video.stops, 1); assert.equal(audio.stops, 1);
+  experiment = setup({ topLevel: false }); audioCount = 0;
+  await assert.rejects(() => experiment.start(context, { allowSelectedBrowserTab: true }), /tab audio/);
   const code = fs.readFileSync(new URL('../../src/tab-audio-experiment.js', import.meta.url), 'utf8');
   assert.doesNotMatch(code, /getUserMedia\s*\(|new MediaRecorder|fetch\s*\(|XMLHttpRequest|new WebSocket/);
   console.log('Tab identity, source refusal, no-mic/no-upload path, signal gating, silent timeout, cancellation and stop tests passed');
