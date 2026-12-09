@@ -18,7 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
-import { speakDemoText, DemoLips, setDemoLips, setSpeechStartHook } from "./demo-voice.js";
+import { DemoLips, setDemoLips, setSpeechStartHook } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -268,10 +268,16 @@ async function analyzeUpload(file) {
       const json = await resp.json().catch(() => null);
       const reply = json?.reply ?? "";
       if (reply) {
+        // Legacy backends that answer inline: subtitles only — never spoken
+        // (zero-filler rule applies everywhere).
         setCaption("FILE READ — RESPONSE IN SUBTITLES", "live");
         showSubtitles(reply);
         fadeSubtitles(14000);
-        if (config.demo) speakDemoText(reply);
+        return;
+      }
+      if (json?.received) {
+        // Zero-filler relay: the handler's own reply will speak shortly.
+        setCaption("FILE RECEIVED — HANDLER WILL RESPOND", "live");
         return;
       }
     }
@@ -432,6 +438,13 @@ async function startSession() {
 
   c.addEventListener("response-finished", () => {
     fadeSubtitles();
+  });
+
+  // Visual-only receipt for relayed messages (zero filler: nothing spoken).
+  c.addEventListener("server-event", (e) => {
+    if (/** @type {CustomEvent} */ (e).detail?.type === "relay.received") {
+      setCaption("MESSAGE RECEIVED — HANDLER WILL RESPOND", "live");
+    }
   });
 
   c.addEventListener("toolcall", (e) => {

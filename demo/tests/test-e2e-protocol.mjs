@@ -72,20 +72,16 @@ check("session.update acknowledged (session.updated)",
   types.includes("session.updated"));
 check("response.created present (clears client create-in-flight guard)",
   types.includes("response.created"));
-check("transcript deltas streamed (drives subtitles)",
-  types.some((t) => t === "response.audio_transcript.delta"));
+check("relay.received receipt arrives (visual ack, no speech)", types.includes("relay.received"));
 const transcript = events
   .filter((e) => e.type === "response.audio_transcript.delta")
   .map((e) => e.delta).join("");
-console.log("      transcript:", JSON.stringify(transcript));
-check("REPLY QUOTES THE UPLOADED FILE CONTENTS (end-to-end proof)",
-  transcript.includes("notes.txt") && transcript.includes("BLUEBERRY-42"), transcript);
+check("ZERO FILLER: upload session stays silent (no canned reply)",
+  transcript === "" && !events.some((e) => e.type === "response.output_audio.delta"), transcript);
 const doneEv = events.find((e) => e.type === "response.done");
-check("response.done carries full transcript (extractResponseTranscript)",
-  doneEv?.response?.output?.[0]?.content?.[0]?.transcript === transcript.trim() ||
-  (doneEv?.response?.output?.[0]?.content?.[0]?.transcript ?? "").includes("BLUEBERRY-42"),
-  JSON.stringify(doneEv?.response?.output?.[0]?.content?.[0]));
-check("audio deltas sent (PCM16 base64)", events.some((e) => e.type === "response.output_audio.delta"));
+check("silent response.done is completed with empty output",
+  doneEv?.response?.status === "completed" && (doneEv?.response?.output ?? []).length === 0,
+  JSON.stringify(doneEv?.response));
 
 // 3) Typed-message path (prompt box)
 const ws2 = new WebSocket("ws://127.0.0.1:3000/rt");
@@ -107,7 +103,7 @@ ws2.send(JSON.stringify({
 ws2.send(JSON.stringify({ type: "response.create" }));
 await done2;
 const t2 = events2.filter((e) => e.type === "response.audio_transcript.delta").map((e) => e.delta).join("");
-check("typed message gets a spoken reply", t2.includes("hello there"), t2);
+check("ZERO FILLER: typed message stays silent (relayed only)", t2 === "", t2);
 ws2.close();
 
 // 4) Regression: empty/invalid uploads don't crash the mock

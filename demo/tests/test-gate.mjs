@@ -33,11 +33,11 @@ let shown = [];
 let fadeCalls = 0;
 let spoken = [];
 const configObj = { demo: false };
-let fetchReply = null; // null -> 404 (no standalone endpoint), string -> {reply}
+let fetchBody = null; // null -> 404 (no standalone endpoint), object -> JSON body
 const fetchStub = async () =>
-  fetchReply === null
+  fetchBody === null
     ? { ok: false, status: 404, json: async () => ({}) }
-    : { ok: true, status: 200, json: async () => ({ reply: fetchReply }) };
+    : { ok: true, status: 200, json: async () => fetchBody };
 const gate = factory(setCaption, readFileAsBase64, attachBtn, fetchStub,
   (text) => shown.push(text), () => fadeCalls++, configObj, (text) => spoken.push(text));
 
@@ -50,7 +50,7 @@ function mockClient(status = "connected") {
     requestResponse() { requestCount++; },
   };
 }
-function reset() { captions = []; sends = []; requestCount = 0; readShouldFail = false; attachBtn.disabled = false; shown = []; fadeCalls = 0; fetchReply = null; }
+function reset() { captions = []; sends = []; requestCount = 0; readShouldFail = false; attachBtn.disabled = false; shown = []; fadeCalls = 0; spoken = []; fetchBody = null; }
 async function run(file, client) {
   reset();
   gate.setClient(client);
@@ -145,27 +145,27 @@ check("uploadKind: .sh empty-MIME -> text", gate.uploadKind({ name: "run.sh", ty
 check("uploadKind: .yaml -> text", gate.uploadKind({ name: "cfg.yaml", type: "" }) === "text");
 
 // ---- standalone paperclip (no session): conversation-style upload ----
-fetchReply = "I can see your file \"notes.txt\"! …";
-reset(); fetchReply = "I can see your file \"notes.txt\"! …";
+reset(); fetchBody = { received: true };
 gate.setClient(null);
 await gate.analyzeUpload({ name: "notes.txt", type: "text/plain" });
-check("no session + standalone endpoint -> reply shown in subtitles",
-  captions[0]?.text === "FILE READ — RESPONSE IN SUBTITLES" && captions.length === 1 &&
-  shown.length === 1 && shown[0].includes("notes.txt") && fadeCalls === 1 && attachBtn.disabled === false,
-  JSON.stringify({ captions, shown, fadeCalls }));
+check("no session + relay endpoint -> FILE RECEIVED caption, zero spoken filler",
+  captions[0]?.text === "FILE RECEIVED — HANDLER WILL RESPOND" && captions.length === 1 &&
+  shown.length === 0 && spoken.length === 0 && attachBtn.disabled === false,
+  JSON.stringify({ captions, shown, spoken }));
 
-// demo voice ON: the standalone reply is also spoken (preview demo backend)
+// legacy inline reply: subtitles only — NEVER spoken (zero-filler rule)
 configObj.demo = true;
 spoken.length = 0;
-reset(); fetchReply = "Hello from the file.";
+reset(); fetchBody = { reply: "Legacy canned text." };
 gate.setClient(null);
 await gate.analyzeUpload({ name: "notes.txt", type: "text/plain" });
-check("demo voice ON -> standalone reply spoken via speakDemoText",
-  spoken.length === 1 && spoken[0] === "Hello from the file." && captions.length === 1,
-  JSON.stringify({ spoken, captions }));
+check("legacy inline reply -> subtitles only, never spoken",
+  captions[0]?.text === "FILE READ — RESPONSE IN SUBTITLES" && shown.length === 1 &&
+  spoken.length === 0,
+  JSON.stringify({ captions, shown, spoken }));
 configObj.demo = false;
 
-fetchReply = null; // endpoint absent -> classic behavior preserved
+fetchBody = null; // endpoint absent -> classic behavior preserved
 reset();
 gate.setClient(null);
 await gate.analyzeUpload({ name: "notes.txt", type: "text/plain" });

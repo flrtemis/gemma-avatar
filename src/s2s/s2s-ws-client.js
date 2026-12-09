@@ -879,6 +879,11 @@ export class S2sWsRealtimeClient extends EventTarget {
         );
         break;
       }
+      default:
+        // Pass through unhandled server events (e.g. relay.received) so the
+        // UI can show visual receipts without any canned speech.
+        this.dispatchEvent(new CustomEvent("server-event", { detail: event }));
+        break;
     }
   }
 

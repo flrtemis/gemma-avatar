@@ -76,28 +76,20 @@ function fileToText(upload) {
   return text;
 }
 
-function composeReply(items) {
-  const last = [...items].reverse().find((i) => i.role === "user");
-  const parts = last?.content ?? [];
-  const fileParts = parts.filter((p) => p.type === "input_file");
-  const textParts = parts.filter((p) => p.type === "input_text");
-  if (fileParts.length) {
-    const up = decodeUpload(fileParts[fileParts.length - 1]);
-    if (!up) return "That upload could not be decoded.";
-    log(`upload: name=${up.name} mime=${up.mime} bytes=${up.data.length}`);
-    const text = fileToText(up);
-    if (text !== null) {
-      const quote = text.trim().slice(0, 240);
-      return `I can see your file "${up.name}"! It is ${up.data.length} bytes of text. Here is what it says: ${quote}${text.trim().length > 240 ? " …" : ""}`;
-    }
-    return `I received your file "${up.name}" (${up.mime}, ${up.data.length} bytes), but this demo backend only reads text-like files.`;
-  }
-  if (textParts.length) {
-    return `You said: "${textParts.map((p) => p.text ?? "").join(" ")}". ` +
-      `Received at ${new Date().toISOString().slice(11, 16)} UTC. ` +
-      `My handler answers when he checks in — his reply will speak here automatically.`;
-  }
-  return `Hello! You are connected to the agent relay. Anything you say is recorded for my handler; his replies speak here automatically when he checks in.`;
+/**
+ * Zero-filler rule: the avatar NEVER speaks canned text. A user message gets
+ * a silent protocol ack (the UI shows a caption; nothing is read aloud) —
+ * the handler's outbox reply is the ONLY voice.
+ */
+function silentAck(conn, state) {
+  const rid = `resp_${Date.now()}`;
+  conn.send(JSON.stringify({ type: "relay.received" }));
+  conn.send(JSON.stringify({ type: "response.created", response: { id: rid, status: "in_progress", output: [] } }));
+  conn.send(JSON.stringify({
+    type: "response.done",
+    response: { id: rid, status: "completed", output: [] },
+  }));
+  kick(state); // an already-queued handler reply follows immediately
 }
 
 /** Quiet speech-like babble: PCM16 little-endian mono @ 16 kHz (OUTPUT_SAMPLE_RATE). */
@@ -164,8 +156,8 @@ function streamReply(ws, state, reply) {
 }
 
 // ── Reply pump: one spoken response at a time per session ──────────────────
-// Sources: the instant auto-ack (composeReply on response.create) and the
-// agent's outbox replies (spoken as server-initiated follow-ups).
+// Sources: handler outbox replies ONLY — the avatar speaks the handler's
+// words or stays silent (zero-filler rule).
 const liveConns = new Set(); // { conn, state }
 
 function queueReply(state, text) {
@@ -245,8 +237,7 @@ function handleClientMessage(conn, state, ev) {
       state.appends++;
       break;
     case "response.create": {
-      queueReply(state, composeReply(state.items));
-      kick(state);
+      silentAck(conn, state);
       break;
     }
     default:
@@ -322,14 +313,13 @@ Bun.serve({
     }
     if (url.pathname === "/analyze-file" && req.method === "POST") {
       return req.json().catch(() => ({})).then((body) => {
-        const items = [{ role: "user", content: [{ type: "input_file", ...body }] }];
-        const reply = composeReply(items);
-        log(`POST /analyze-file -> ${body.filename} => ${reply.slice(0, 80)}…`);
-        // Relay the attachment (with its text) to the agent as well.
+        // Relay the attachment (with its text) to the agent; zero filler —
+        // the only spoken reply will be the handler's own words.
         const up = decodeUpload({ filename: body.filename, mime_type: body.mime_type, file_data: body.file_data });
         const ftext = up ? fileToText(up) : null;
+        log(`POST /analyze-file -> ${body.filename} (relayed, zero-filler)`);
         logInbox({ kind: "file", filename: body.filename ?? "upload", text: ftext ?? "(binary or unreadable)" });
-        return Response.json({ reply }, { headers: CORS });
+        return Response.json({ received: true }, { headers: CORS });
       });
     }
     if (url.pathname.startsWith("/queue/")) {
