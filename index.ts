@@ -21,7 +21,8 @@
  */
 
 import index from "./index.html";
-import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { BackendRouter } from "./src/backend-router.js";
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
 
 // ── Conversation relay (llm-bridge "Common Ground" methods) ─────────────────
 // observe: GET /api/convo-state — revision, recent events, session presence.
@@ -67,6 +68,7 @@ function convoRev(): number {
   }
 }
 
+mkdirSync(CONVO, { recursive: true });
 convoKey(); // generate .convo/key.txt eagerly — the runtime-key.txt pattern
 
 const LOAD_BALANCER_URL = (Bun.env.LOAD_BALANCER_URL ?? "").trim().replace(/\/$/, "");
@@ -75,6 +77,8 @@ const UPSTREAM = LOAD_BALANCER_URL || SESSION_PROXY_URL;
 /** Optional WebSocket upstream bridged at /rt (e.g. ws://127.0.0.1:8765/v1/realtime),
  *  so a browser reaching this server over https/wss can talk to a local s2s backend. */
 const UPSTREAM_WS = (Bun.env.UPSTREAM_WS ?? "").trim();
+const backendRouter = new BackendRouter();
+const BACKEND_ROUTER_KEY = (Bun.env.BACKEND_ROUTER_KEY ?? "").trim();
 const PORT = Number(Bun.env.PORT ?? 3000);
 
 /** One line per request so proxied traffic is observable while debugging. */
@@ -142,12 +146,12 @@ async function proxy(path: string, req: Request, init: RequestInit = {}): Promis
  */
 const tunnels = new Map();
 
-function getTunnel(sid: string) {
+function getTunnel(sid: string, target = UPSTREAM_WS) {
   let t = tunnels.get(sid);
   if (t) return t;
   t = { up: null, queue: [], out: [], ended: false, waiter: null };
   tunnels.set(sid, t);
-  const up = new WebSocket(UPSTREAM_WS);
+  const up = new WebSocket(target);
   up.binaryType = "arraybuffer";
   t.up = up;
   up.addEventListener("open", () => {
@@ -182,12 +186,17 @@ function getTunnel(sid: string) {
 /** Tunnel verbs on /api/rt-<sid>.json: GET= poll, POST= send, DELETE= close. */
 async function tunnelHttp(req: Request, body = "") {
   const name = req.params.name ?? "";
-  const m = /^rt-([A-Za-z0-9]+)\.json$/.exec(name);
+  const m = /^(rt|r[a-f0-9]{32})-([A-Za-z0-9]+)\.json$/.exec(name);
   if (!m) return Response.json({ error: "Not found" }, { status: 404 });
   logReq("tunnel-" + req.method.toLowerCase(), req);
-  if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-  const sid = m[1];
-  const t = getTunnel(sid);
+  const sid = `${m[1]}-${m[2]}`;
+  let t = tunnels.get(sid);
+  if (!t) {
+    // A grant is single-use; a closed session cannot be silently resurrected.
+    const target = m[1] === "rt" ? UPSTREAM_WS : backendRouter.claim(m[1]);
+    if (!target) return Response.json({ error: "Backend grant expired or unavailable." }, { status: 410 });
+    t = getTunnel(sid, target);
+  }
   if (req.method === "GET") {
     return Response.json({ messages: t.queue.splice(0), ended: t.ended });
   }
@@ -218,6 +227,7 @@ function staticFile(dir: string, name: string): Response {
 }
 
 const server = Bun.serve({
+  hostname: "0.0.0.0",
   port: PORT,
   routes: {
     "/": index,
@@ -226,7 +236,7 @@ const server = Bun.serve({
       GET: (req) => {
         logReq("config", req);
         return Response.json({
-          lb: Boolean(UPSTREAM),
+          lb: Boolean(UPSTREAM) || Boolean(BACKEND_ROUTER_KEY),
           // Direct mode stays available: the settings dialog can point at any
           // reachable realtime endpoint (ws(s):// or, through hostile proxies,
           // http(s):// which rides the HTTP tunnel automatically).
@@ -239,9 +249,29 @@ const server = Bun.serve({
       },
     },
 
+    // Operator-authenticated announcements; never accept browser-supplied targets.
+    "/api/backend": {
+      POST: async (req) => {
+        if (!BACKEND_ROUTER_KEY || req.headers.get("X-Backend-Key") !== BACKEND_ROUTER_KEY) {
+          return Response.json({ error: "backend key required" }, { status: 403 });
+        }
+        try {
+          return Response.json(backendRouter.register(await req.json()));
+        } catch (error) {
+          return Response.json({ error: String(error) }, { status: 400 });
+        }
+      },
+    },
+
     "/api/session": {
       POST: async (req) => {
-        if (!UPSTREAM) return Response.json({ error: "Not configured." }, { status: 404 });
+        try {
+          const grant = backendRouter.grant();
+          if (grant) return Response.json(grant);
+        } catch {
+          return Response.json({ error: "Router busy." }, { status: 503 });
+        }
+        if (!UPSTREAM) return Response.json({ error: "No backend available. Waiting for an announcement." }, { status: 503 });
         try {
           return await proxy("/session", req, { method: "POST", body: "{}" });
         } catch (err) {
@@ -283,6 +313,7 @@ const server = Bun.serve({
     "/api/analyze-file": {
       POST: async (req) => {
         logReq("analyze-file", req);
+        if (backendRouter.available()) return Response.json({ error: "Start a session to send files to the selected backend." }, { status: 409 });
         if (!UPSTREAM) return Response.json({ error: "Not configured." }, { status: 404 });
         return await proxy("/analyze-file", req, {
           method: "POST",
@@ -472,7 +503,9 @@ console.log(`gemma-avatar listening on ${server.url}`);
 console.log(
   UPSTREAM
     ? `session backend: ${LOAD_BALANCER_URL ? "load balancer" : "session proxy"} (${UPSTREAM})`
-    : "session backend: none — direct mode (set LOAD_BALANCER_URL or SESSION_PROXY_URL)",
+    : BACKEND_ROUTER_KEY
+      ? "session backend: router waiting for backend announcements"
+      : "session backend: none — direct mode (or set BACKEND_ROUTER_KEY to enable announcements)",
 );
 if (process.env.NODE_ENV !== "production") {
   console.warn(
