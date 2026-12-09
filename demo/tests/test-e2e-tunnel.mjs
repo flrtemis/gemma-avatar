@@ -174,6 +174,37 @@ check("direct-mode tunnel: reply flows without any session POST",
   check("relay: agent outbox reply is spoken as a follow-up response", Boolean(hit),
     JSON.stringify(events.map((ev) => ev.type).slice(-8)));
   sock.close();
+
+  // 7) COMMON GROUND METHOD: observe + validated/revisioned agent actions.
+  {
+    const key = fs.readFileSync("/home/user/gemma-avatar/.convo/key.txt", "utf8").trim();
+    const st = await fetch(`${BASE}/api/convo-state`, { headers: { "X-Convo-Key": key } });
+    const stJson = await st.json();
+    check("convoctl observe: revision + events + presence",
+      st.status === 200 && typeof stJson.revision === "number" &&
+      Array.isArray(stJson.events) && typeof stJson.presence?.activeSessions === "number",
+      JSON.stringify(stJson).slice(0, 140));
+    const bad = await fetch(`${BASE}/api/convo-action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Convo-Key": "wrong" },
+      body: JSON.stringify({ action: "say", text: "x" }),
+    });
+    check("convo-action rejects a bad key", bad.status === 403);
+    const ok = await fetch(`${BASE}/api/convo-action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Convo-Key": key },
+      body: JSON.stringify({ action: "say", text: "CONVOCTL SELF TEST", expectedRevision: stJson.revision }),
+    });
+    const okJson = await ok.json();
+    check("convo-action say: validated + revisioned",
+      ok.status === 200 && okJson.revision === stJson.revision + 1, JSON.stringify(okJson));
+    const stale = await fetch(`${BASE}/api/convo-action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Convo-Key": key },
+      body: JSON.stringify({ action: "say", text: "stale write", expectedRevision: stJson.revision }),
+    });
+    check("convo-action rejects stale expectedRevision with 409", stale.status === 409);
+  }
 }
 
 console.log(`\nTunnel E2E tests: ${pass} passed, ${fail} failed`);

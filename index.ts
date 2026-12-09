@@ -21,6 +21,53 @@
  */
 
 import index from "./index.html";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+
+// ── Conversation relay (llm-bridge "Common Ground" methods) ─────────────────
+// observe: GET /api/convo-state — revision, recent events, session presence.
+// act:     POST /api/convo-action — validated, revisioned agent actions.
+// Auth mirrors runtime-key.txt: the key lives in .convo/key.txt.
+const CONVO = ".convo";
+const INBOX = `${CONVO}/inbox.jsonl`;
+const OUTBOX = `${CONVO}/outbox.jsonl`;
+
+function convoKey(): string {
+  try {
+    return readFileSync(`${CONVO}/key.txt`, "utf8").trim();
+  } catch {
+    const k = crypto.randomUUID();
+    writeFileSync(`${CONVO}/key.txt`, k);
+    return k;
+  }
+}
+
+function readConvoLines(path: string): any[] {
+  try {
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function convoRev(): number {
+  try {
+    return JSON.parse(readFileSync(`${CONVO}/state.json`, "utf8")).rev ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+convoKey(); // generate .convo/key.txt eagerly — the runtime-key.txt pattern
 
 const LOAD_BALANCER_URL = (Bun.env.LOAD_BALANCER_URL ?? "").trim().replace(/\/$/, "");
 const SESSION_PROXY_URL = (Bun.env.SESSION_PROXY_URL ?? "").trim().replace(/\/$/, "");
@@ -260,6 +307,55 @@ const server = Bun.serve({
           await Bun.write(name, buf);
           console.log(`[shot] saved ${name} (${buf.length} bytes)`);
           return Response.json({ ok: true, file: name });
+        } catch (e) {
+          return Response.json({ error: String(e) }, { status: 400 });
+        }
+      },
+    },
+
+    // observe (Common Ground method): one call = full relay context.
+    "/api/convo-state": {
+      GET: (req) => {
+        if (req.headers.get("X-Convo-Key") !== convoKey()) {
+          return Response.json({ error: "key required" }, { status: 403 });
+        }
+        const inbox = readConvoLines(INBOX).map((l) => ({ ...l, side: "user" }));
+        const outbox = readConvoLines(OUTBOX).map((l) => ({ ...l, side: "agent" }));
+        const events = [...inbox, ...outbox]
+          .filter((e) => e.ts)
+          .sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
+          .slice(-40);
+        return Response.json({
+          revision: convoRev(),
+          events,
+          presence: { activeSessions: [...tunnels.values()].filter((t) => !t.ended).length },
+          agentRepliesLogged: outbox.length,
+        });
+      },
+    },
+
+    // act (Common Ground method): validated + revisioned, 409 on stale writes.
+    "/api/convo-action": {
+      POST: async (req) => {
+        logReq("convo-action", req);
+        if (req.headers.get("X-Convo-Key") !== convoKey()) {
+          return Response.json({ error: "key required" }, { status: 403 });
+        }
+        try {
+          const body = await req.json();
+          const action = String(body?.action ?? "");
+          const actor = String(body?.actor ?? "assistant").slice(0, 64);
+          if (action !== "say") return Response.json({ error: "unknown action" }, { status: 400 });
+          const text = String(body?.text ?? "");
+          if (!text.trim() || text.length > 4000) return Response.json({ error: "invalid text" }, { status: 400 });
+          const rev = convoRev();
+          if (body?.expectedRevision != null && body.expectedRevision !== rev) {
+            return Response.json({ error: "revision conflict", revision: rev }, { status: 409 });
+          }
+          writeFileSync(`${CONVO}/state.json`, JSON.stringify({ rev: rev + 1 }));
+          appendFileSync(OUTBOX, JSON.stringify({ ts: new Date().toISOString(), rev: rev + 1, actor, text }) + "\n");
+          console.log(`[convo] rev ${rev + 1} say <- ${actor}: ${text.slice(0, 70)}…`);
+          return Response.json({ ok: true, revision: rev + 1 });
         } catch (e) {
           return Response.json({ error: String(e) }, { status: 400 });
         }

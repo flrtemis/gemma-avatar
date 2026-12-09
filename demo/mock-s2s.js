@@ -94,9 +94,10 @@ function composeReply(items) {
   }
   if (textParts.length) {
     return `You said: "${textParts.map((p) => p.text ?? "").join(" ")}". ` +
-      `I have relayed that to my handler — his reply will follow.`;
+      `Received at ${new Date().toISOString().slice(11, 16)} UTC. ` +
+      `My handler answers when he checks in — his reply will speak here automatically.`;
   }
-  return `Hello! I have relayed your arrival to my handler — his reply will follow.`;
+  return `Hello! You are connected to the agent relay. Anything you say is recorded for my handler; his replies speak here automatically when he checks in.`;
 }
 
 /** Quiet speech-like babble: PCM16 little-endian mono @ 16 kHz (OUTPUT_SAMPLE_RATE). */
