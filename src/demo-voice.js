@@ -123,15 +123,15 @@ export class DemoLips {
       const word = segment.trim().toLowerCase();
       if (/^[a-z]+(?:'[a-z]+)*$/.test(word) && actualMs >= 70 && actualMs <= 1800 && predictedMs > 0) {
         const observed = Math.min(1.8, Math.max(0.6, predictedMs / actualMs));
-        this._baseRate = this._baseRate * 0.8 + observed * 0.2;
-        const old = this._wordRates.get(word) ?? this._baseRate;
+        // Local evidence only: one word must not change another word's speed.
+        const old = this._wordRates.get(word) ?? 1;
         this._wordRates.set(word, old * 0.5 + observed * 0.5);
         if (this._wordRates.size > 256) this._wordRates.delete(this._wordRates.keys().next().value);
       }
     }
     this._lastBoundary = { charIndex, at: receivedAt };
     const nextWord = /^[a-z]+(?:'[a-z]+)*/i.exec(this._text.slice(charIndex))?.[0].toLowerCase();
-    this._rate = this._wordRates.get(nextWord) ?? this._baseRate;
+    this._rate = this._wordRates.get(nextWord) ?? 1;
     const elapsed = buildVisemeTimeline(this._text.slice(0, charIndex)).reduce((sum, f) => sum + f.ms, 0);
     this._index = 0;
     this._clock = elapsed;
