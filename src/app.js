@@ -18,7 +18,7 @@
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
-import { DemoLips, setDemoLips, setSpeechStartHook } from "./demo-voice.js";
+import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice } from "./demo-voice.js";
 
 const VOICES = [
   "Aiden",
@@ -592,7 +592,36 @@ function captureShot(auto = false) {
 
 shotBtn.addEventListener("click", () => captureShot(false));
 
+const demoVoiceSelect = document.querySelector("#demo-voice");
+const demoVoiceNote = document.querySelector("#demo-voice-note");
+let preferredDemoVoice = localStorage.getItem("avatar.demoVoice") || "";
+setDemoVoice(preferredDemoVoice);
+function refreshDemoVoices() {
+  const voices = rankDemoVoices(window.speechSynthesis?.getVoices() ?? []);
+  demoVoiceSelect.replaceChildren(new Option("Automatic — best available English voice", ""));
+  for (const voice of voices) {
+    demoVoiceSelect.append(new Option(`${voice.name} · ${voice.lang}${voice.localService ? " · device" : " · online"}`, voice.voiceURI));
+  }
+  if (preferredDemoVoice && !voices.some(v => v.voiceURI === preferredDemoVoice)) {
+    demoVoiceSelect.append(new Option("Saved voice unavailable — using automatic", preferredDemoVoice));
+  }
+  demoVoiceSelect.value = preferredDemoVoice;
+  const actual = chooseDemoVoice(voices, preferredDemoVoice);
+  demoVoiceNote.textContent = actual
+    ? `Current choice: ${actual.name}. Demo only; voice availability and quality depend on your browser.`
+    : "No voices reported yet. The browser default will be used if available.";
+}
+demoVoiceSelect.addEventListener("change", () => {
+  preferredDemoVoice = demoVoiceSelect.value;
+  localStorage.setItem("avatar.demoVoice", preferredDemoVoice);
+  setDemoVoice(preferredDemoVoice);
+  refreshDemoVoices();
+});
+window.speechSynthesis?.addEventListener("voiceschanged", refreshDemoVoices);
+refreshDemoVoices();
+
 settingsBtn.addEventListener("click", () => {
+  refreshDemoVoices();
   inputVoice.value = settings.voice;
   inputInstructions.value = settings.instructions;
   inputDirectUrl.value = settings.directUrl;

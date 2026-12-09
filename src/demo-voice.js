@@ -19,6 +19,19 @@ export function demoSpeechAvailable() {
   return typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 }
 
+// Keep the demo voice independent from a backend's speaker identifiers.
+let selectedVoiceURI = "";
+export function setDemoVoice(uri) { selectedVoiceURI = uri || ""; }
+export function rankDemoVoices(voices) {
+  const score = v => (/^en[-_]/i.test(v.lang) || v.lang === "en" ? 100 : 0)
+    + (/natural|neural|premium|enhanced/i.test(v.name) ? 40 : 0)
+    + (/aria|jenny|sonia|samantha|ava|serena|zira/i.test(v.name) ? 10 : 0);
+  return [...voices].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+}
+export function chooseDemoVoice(voices, uri = selectedVoiceURI) {
+  return voices.find(v => v.voiceURI === uri) ?? rankDemoVoices(voices)[0] ?? null;
+}
+
 /** Wire the avatar-side lip driver (see DemoLips) into the speaking pipeline. */
 export function setDemoLips(lips) {
   _lips = lips;
@@ -239,6 +252,8 @@ export function speakDemoText(text) {
 function _speak(text) {
   try {
     const u = new SpeechSynthesisUtterance(text);
+    const voice = chooseDemoVoice(window.speechSynthesis.getVoices());
+    if (voice) { u.voice = voice; u.lang = voice.lang; }
     u.rate = 1;
     u.pitch = 1;
     // The lip timeline is bracketed by the utterance's real boundaries, so
