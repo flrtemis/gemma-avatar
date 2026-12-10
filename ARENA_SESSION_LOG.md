@@ -92,3 +92,23 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Cause:** The test searched for the wrong literal string; the logger itself worked.
 - **Resolution:** Verify the concrete entry by its `ConnectionRefusedError` detail and the formatted heading.
 - **Verification:** The expected CLI failure entry is present above; the successful `convoctl observe` path had already passed from `/tmp`.
+
+### 2026-12-10 — isolated latest-branch test snapshot lacked `jsdom`
+
+- **Symptom:** `node demo/tests/test-gestures.mjs` failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'jsdom'` while reviewing the latest remote branch in a temporary source snapshot.
+- **Cause:** The snapshot's tracked `node_modules` did not contain the declared test dependency; this was a validation-environment gap, not an application failure.
+- **Resolution:** Ran `bun install --frozen-lockfile` inside the temporary snapshot.
+- **Verification:** The latest-branch gesture UI test and avatar-control test both passed. No dependency or source changes were made in the reviewed branch.
+
+### 2026-12-10 — live style smoke check requested an unserved source path
+
+- **Symptom:** A live HTTP check got `HTTP Error 404` when it requested `/src/style.css`.
+- **Cause:** Bun compiles the imported HTML and serves its stylesheet at the rewritten hashed URL from the page's `<link>`, not at the source path. The preview root and config endpoints returned HTTP 200.
+- **Resolution:** Read the stylesheet URL from the served HTML and checked that compiled CSS instead.
+- **Verification:** The live HTML contains all four controls with explicit labels and buttons outside labels; the compiled stylesheet includes the presence-control row rules.
+
+### 2026-12-10 — presence controls brought onto the active branch
+
+- **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
+- **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
+- **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.

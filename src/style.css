@@ -464,4 +464,11 @@ button:focus-visible {
 #gesture-panel button { color: inherit; background: transparent; border: 1px solid var(--border-strong); border-radius: 6px; padding: 8px; cursor: pointer; }
 #gesture-panel button:hover { background: #ffffff14; }
 #gesture-panel button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#gesture-panel details { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+#gesture-panel summary { cursor: pointer; color: var(--text-dim); }
+#gesture-panel .presence-control { margin: 10px 0; }
+#gesture-panel .presence-control > label { display: block; margin: 0 0 5px; }
+#gesture-panel .presence-control-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+#gesture-panel .presence-control-row select { width: 100%; min-width: 0; }
+#gesture-panel .presence-controls small { display: block; margin-top: 8px; color: var(--text-faint); line-height: 1.4; }
 .gesture-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 12px 0; }
