@@ -112,3 +112,65 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
 - **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
 - **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.
+
+### 2026-12-10 — shared preview was down at session start
+
+- **Symptom:** ports 3000 and 8765 were not listening.
+- **Cause:** Not established; the preview was not running in this sandbox when the session began.
+- **Resolution:** Started the managed `Shared avatar preview` process (`bash demo/start-shared-preview.sh`). Bun 1.4.5 was bootstrapped by `demo/ensure-bun.sh`.
+- **Verification:** Both ports listening; relay logged `listening on 0.0.0.0:8765`; `GET /` and `/avatars/brunette.glb` return HTTP 200.
+
+### 2026-12-10 — `node demo/tests/*.mjs`: `ERR_MODULE_NOT_FOUND: jsdom`
+
+- **Symptom:** `test-capture-ui`, `test-dom`, `test-gate`, `test-gestures`, `test-lip-profile-ui` exit 1 with `Cannot find package 'jsdom'`.
+- **Cause:** `jsdom` is a declared devDependency, but `node_modules` in this checkout lacked it. This is the same gap recorded earlier in this log.
+- **Resolution:** `bun install --frozen-lockfile` (pinned Bun). Note: `node_modules` is partly tracked in Git (about 1,744 files), so this changes tracked files (for example file modes under `node_modules/typescript/bin`) and adds untracked ones. Those changes were not committed.
+- **Verification:** Those suites pass.
+
+### 2026-12-10 — `test-dom` needs a pre-fetched HTML file
+
+- **Symptom:** `ENOENT: open '/tmp/gemma-tests/prod.html'`.
+- **Cause:** The test reads a live-served HTML copy from `/tmp`, which is not created by any script in the repo.
+- **Resolution:** Fetched `GET http://127.0.0.1:3000/` to that path. This is a test-harness gap; the suite should fetch the page itself. Not changed in this session.
+- **Verification:** 10/10 DOM tests pass.
+
+### 2026-12-10 — `test-router-live` not run
+
+- **Symptom:** `fetch failed ... ECONNREFUSED 127.0.0.1:3001`.
+- **Cause:** The test expects an isolated router on port 3001 with `BACKEND_ROUTER_KEY=router-test-only`, which is not started by any launcher. Environment dependency, not a regression.
+- **Resolution:** Not run; this session did not start a second router.
+
+### 2026-12-10 — avatar sparse conversion converted 0 accessors
+
+- **Symptom:** First build of `demo/optimize-avatar.py` reported `accessors_converted: 0`, so the expected 0.8 MB morph saving did not occur.
+- **Cause:** Confirmed. Bit-exact zero detection treated IEEE `-0.0` values in morph deltas as non-zero, so every vertex was stored densely.
+- **Resolution:** Zero is now tested numerically (`== 0.0`), and float verification compares values numerically. Integer data is still compared byte-for-byte.
+- **Verification:** 74 accessors converted; all 348 accessors match the source; three.js `GLTFLoader` comparison shows 0 differences.
+
+### 2026-12-10 — lossy WebP texture build failed the quality gate (fail-closed)
+
+- **Symptom:** The optimizer reported `texture 5 (baseColorTexture): PSNR 39.2 dB below 40.0` and wrote no file.
+- **Cause:** Confirmed. Lossy WebP at quality 92 on that 1024 px texture fell below the 40 dB gate.
+- **Resolution:** The gate worked as designed. Lossy WebP was then removed from the default path.
+- **Verification:** Build passes with PNG textures by default.
+
+### 2026-12-10 — WebP texture build renders differently in the browser (unresolved)
+
+- **Symptom:** Lossless WebP textures reproduce every texel exactly, yet the headless-Chromium render differs from the PNG build (mean 0.84 levels, 2.1% of pixels above 8 levels, edge-following across face, hair and outfit).
+- **Cause:** Not established. The texel data is identical, so the cause is in the browser's texture path. Hypotheses are not yet tested.
+- **Resolution:** WebP is kept as an opt-in `--webp` flag, off by default. The shipped default is the PNG build, which is near the source-vs-source noise floor (0.040 vs 0.011 mean levels).
+- **Next:** Isolate whether it is per texture type (colour versus normal) or related to alpha premultiplication, before enabling WebP.
+
+### 2026-12-10 — headless Chromium needed extracted system libraries
+
+- **Symptom:** `/tmp/chromium: error while loading shared libraries: libnspr4.so`.
+- **Cause:** The `@sparticuz/chromium` npm package ships its libraries as `al2023.tar.br`, which it only extracts in Lambda-like environments.
+- **Resolution:** Brotli-decompressed the archive to `/tmp/al2023-extract` and set `LD_LIBRARY_PATH`. Development-only; nothing added to the repo.
+- **Verification:** Headless launch with WebGL2 (SwiftShader) and a rendered preview screenshot without console errors or failed requests.
+
+### 2026-12-10 — textures_compared reported 0 in optimizer report
+
+- **Symptom:** Report said `textures_compared: 0` although 17 textures were verified.
+- **Cause:** Confirmed. The count was taken after the texture `source` fields had been rewritten.
+- **Resolution:** Count is taken from the source before any mutation.
+- **Verification:** Report now shows 17.

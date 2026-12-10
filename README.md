@@ -92,6 +92,7 @@ src/vendor/headaudio.min.mjs  HeadAudio node class (bundled)
 public/worklets/            mic-capture + audio-playback AudioWorklets (vendored, unchanged)
 public/vendor/              HeadAudio worklet processor + viseme model (runtime-loaded)
 public/avatars/brunette.glb Default avatar (Ready Player Me; CC BY-NC 4.0 — non-commercial)
+                            Size and verification: AVATAR_ASSETS.md
 ```
 
 ## Notes
