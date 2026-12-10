@@ -17,6 +17,7 @@
 /** @typedef {any} AudioContext */
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
+import { createSingleFlight } from "./single-flight.js";
 import { mountGestureControls } from "./gestures.js";
 import { TabAudioExperiment } from "./tab-audio-experiment.js";
 import { MicrophoneMuteControl } from "./microphone-mute.js";
@@ -186,6 +187,7 @@ trace("boot", { href: location.href, origin: location.origin, ua: navigator.user
 const stage = new AvatarStage(stageNode);
 /** @type {S2sWsRealtimeClient | null} */
 let client = null;
+const runSessionStart = createSingleFlight();
 const microphoneMute = new MicrophoneMuteControl(muteBtn, () => client);
 let subtitleTimer = 0;
 /** @type {{ lb: boolean, allowDirect: boolean, demo?: boolean }} */
@@ -411,7 +413,28 @@ function runTool(name, argsJson, callId) {
 }
 
 // ── Session lifecycle ────────────────────────────────────────────────────
-async function startSession() {
+function startSession() {
+  // Share the entire permission + handshake attempt. The main button is
+  // disabled immediately, and a typed prompt can await the same attempt
+  // instead of creating a second microphone stream or backend session.
+  return runSessionStart(async () => {
+    if (client && client.status !== "closed" && client.status !== "error") return;
+    setMainButton("busy", "Requesting microphone…");
+    setCaption("REQUESTING MICROPHONE…", "live");
+    try {
+      await startSessionAttempt();
+    } catch (error) {
+      console.error("session startup failed:", error);
+      setCaption("COULD NOT CONNECT, TAP TO RETRY", "error");
+    } finally {
+      if ((!client || client.status === "closed" || client.status === "error") && mainAction === "busy") {
+        setMainButton("start", "Start talking");
+      }
+    }
+  });
+}
+
+async function startSessionAttempt() {
   // Everything audible hangs off the avatar's AudioContext; resume it inside
   // the tap gesture or iOS keeps it suspended (silent).
   stage.resume();
