@@ -293,3 +293,28 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - Server-side WebSocket message cap is now 128 MiB on both the frontend bridge and the demo backend (was Bun's 16 MiB default — measured 1009 failures at 12 MiB raw before the change).
 - Browser upload caps: text 1 MB, image 25 MB, video 64 MB (`UPLOAD_LIMITS` in `src/app.js`), enforced before any bytes are read; HTTP body ceiling 128 MiB (explicit `maxRequestBodySize`).
 - Conversation history is local-only: session scrollback always on, localStorage persistence strictly opt-in via the panel checkbox, bounded at 200 entries / 1500 chars per entry / 120k chars total; `Clear` erases memory and storage.
+
+### 2026-12-10 — CORRECTION: other Arena branches WERE pushed; the fetch refspec hid them
+
+- **Symptom:** This session's earlier entry ("pointer attention brought onto the active branch") claims `git fetch` showed only `origin/main` and that "no other Arena branch was pushed at the time". A later `git ls-remote --heads origin` listed 11 `arena/*` branches.
+- **Cause (confirmed):** The clone's fetch refspec is restricted to `main` plus this session's own branch (`remote.origin.fetch` = `+refs/heads/main:...` and `+refs/heads/arena/264276cc-gemma-avatar*:...`). Plain `git fetch` therefore never retrieves other branches, and `git branch -r`/`git log --all` cannot show them. The original statement was wrong about the remote's state; it was true only about what the refspec exposed.
+- **Resolution:** Enumerate with `git ls-remote --heads origin`, then fetch read-only tracking refs via `git fetch origin 'refs/heads/arena/*:refs/remotes/origin/arena/*'` (no branch switching). Future overlap assessments must not infer "no other branches" from a restricted refspec.
+- **Verification:** All 11 arena branches fetched as `refs/remotes/origin/arena/*`; their tips, unique commits, and diffs were reviewed (see the temporary-integration entry below).
+
+### 2026-12-10 — temporary integration session: all pushed branch ideas merged into this branch
+
+- **Delegation:** The repo owner asked this session to act as the temporary integration session (the designated integration session was unavailable ~24 h). Scope agreed: read every pushed branch without switching, port complete and compatible ideas into `arena/264276cc-gemma-avatar` only, attribute provenance, never push to or modify another branch.
+- **Reviewed (11 remote arena branches):**
+  - `arena/1495817e` +1 — strict typing in `index.ts` → **ported** (cherry-pick `3b8d6df`).
+  - `arena/d8841874` +1 — CSPRNG tunnel IDs (`crypto.getRandomValues`) → **ported** (`cef5190`).
+  - `arena/ddb93a28` +1 — bounded S2S connection setup (request/WS-open/session-ready deadlines, abort-on-close) → **ported** (`b3263e2`).
+  - `arena/62ad5593` +1 — lossless −22% avatar GLB (4.72→3.67 MB) + `demo/optimize-avatar.py` + `AVATAR_ASSETS.md` + asset test → **ported** (`5a0c7f3`).
+  - `arena/bf551fae` +1 — single-flight session start (duplicate-tap/mic double-open guard) → **ported** (`4a313af`).
+  - `arena/4aaa8ffa` +1 — conversation history panel (local, bounded, opt-in persistence) + evidence-based upload limits (browser caps, 128 MiB server ceilings) + 4 tests → **ported** (`19a2191`).
+  - `arena/0d21b051` +1 (rooted at `main`, Oct 26) — optional XTTS-v2 (Coqui) TTS engine: handler/engine/validator, launcher + shell wiring, docs, 22 offline tests → **ported** (`e1a16fc`).
+  - `arena/ad5ec374` (6ccb621) — pre-rework presence-control markup/CSS: **superseded** by this lineage's deliberate rework (explicit labels, sibling action buttons, regression assertions); taking it would regress the panel. Nothing ported.
+  - `arena/f832f055` (c9cc443) — strict subset of `ad5ec374`; nothing additional.
+  - `arena/efce1c23` (4132bbc) — this branch's own base; nothing additional.
+- **Conflict handling:** `ARENA_SESSION_LOG.md` union-merged on every pick (all sessions' entries retained); `src/app.js` import/mount anchors and `index.ts` websocket block auto-merged and re-verified by inspection (single-flight, transcript history, pointer attention, typing fix, payload caps all coexist); `README.md` merged both features; `SHA256SUMS.txt` regenerated for the integrated tree (10 lines rehashed) — `sha256sum -c` now passes 36/36.
+- **Verification after integration:** 31/31 `.mjs` suites pass in the loop plus `test-router-live` against its isolated port-3001 instance (32/32 total); `test-html.py` 20/20 and `test-backend.py` 14/14 pass; XTTS `python3 -m unittest discover -s tests` → 22 tests OK (13 skipped: `speech-to-speech` package not installed in this sandbox — documented auto-skip). Live preview restarted on `3000`/`8765` (Bun caches imported HTML across edits — restart required); `/` and `POST /api/session` returned 200.
+- **Not integrated / not visible:** any other session's unpushed work (invisible by definition); no branch's in-flight uncommitted state could be assessed. If a branch pushes further commits after this merge, the designated integration session should re-run the comparison.
