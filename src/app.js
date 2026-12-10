@@ -22,6 +22,7 @@ import { TabAudioExperiment } from "./tab-audio-experiment.js";
 import { MicrophoneMuteControl } from "./microphone-mute.js";
 import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GESTURES, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar.js";
+import { PointerAttention } from "./attention.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
 
 const VOICES = [
@@ -56,6 +57,7 @@ const STORAGE_KEYS = {
   instructions: "avatar.instructions",
   directUrl: "avatar.directUrl",
   subtitles: "avatar.subtitles",
+  pointerAttention: "avatar.pointerAttention",
 };
 
 /** Function tools declared to the backend: the model plays the avatar. */
@@ -154,6 +156,7 @@ const inputVoice = /** @type {HTMLSelectElement} */ ($("#voice"));
 const inputInstructions = /** @type {HTMLTextAreaElement} */ ($("#instructions"));
 const inputDirectUrl = /** @type {HTMLInputElement} */ ($("#direct-url"));
 const inputSubtitles = /** @type {HTMLInputElement} */ ($("#subtitles-toggle"));
+const inputPointerAttention = /** @type {HTMLInputElement} */ ($("#pointer-attention-toggle"));
 const directUrlRow = $("#direct-url-row");
 const inputLb = /** @type {HTMLInputElement} */ ($("#lb-toggle"));
 const lbRow = $("#lb-row");
@@ -199,15 +202,20 @@ function loadSettings() {
       localStorage.getItem(STORAGE_KEYS.directUrl) ||
       "ws://localhost:8765/v1/realtime",
     subtitles: localStorage.getItem(STORAGE_KEYS.subtitles) !== "0",
+    // Default ON: the idle avatar follows the pointer and reaches on tap.
+    pointerAttention: localStorage.getItem(STORAGE_KEYS.pointerAttention) !== "0",
   };
 }
 let settings = loadSettings();
+// Apply the persisted pointer-attention choice before any input arrives.
+stage.setPointerAttentionEnabled(settings.pointerAttention);
 
 function saveSettings() {
   localStorage.setItem(STORAGE_KEYS.voice, settings.voice);
   localStorage.setItem(STORAGE_KEYS.instructions, settings.instructions);
   localStorage.setItem(STORAGE_KEYS.directUrl, settings.directUrl);
   localStorage.setItem(STORAGE_KEYS.subtitles, settings.subtitles ? "1" : "0");
+  localStorage.setItem(STORAGE_KEYS.pointerAttention, settings.pointerAttention ? "1" : "0");
 }
 
 /** Persona + whatever extra guidance the user typed in Settings. */
@@ -645,6 +653,12 @@ mountGestureControls({
   stage, report: trace,
 });
 
+// Pointer attention: the idle avatar follows the real cursor with its eyes
+// and reaches toward it when you tap the stage (drag still orbits the camera).
+// See ATTENTION.md — pointer events + engine ray cast, never camera sensing.
+const pointerAttention = new PointerAttention({ stage, report: trace });
+pointerAttention.attach(window, stageNode);
+
 
 const captureStart = document.querySelector("#capture-start");
 const captureUse = document.querySelector("#capture-use");
@@ -814,6 +828,7 @@ settingsBtn.addEventListener("click", () => {
   inputInstructions.value = settings.instructions;
   inputDirectUrl.value = settings.directUrl;
   inputSubtitles.checked = settings.subtitles;
+  inputPointerAttention.checked = settings.pointerAttention;
   inputLb.checked = config.lb;
   lbRow.hidden = !config.allowDirect;
   settingsDialog.showModal();
@@ -825,11 +840,13 @@ settingsDialog.addEventListener("close", () => {
     instructions: inputInstructions.value,
     directUrl: inputDirectUrl.value.trim(),
     subtitles: inputSubtitles.checked,
+    pointerAttention: inputPointerAttention.checked,
   };
   saveSettings();
   // Routing choice applies to the next session start.
   config.lb = inputLb.checked;
   if (!settings.subtitles) subtitles.classList.remove("visible");
+  stage.setPointerAttentionEnabled(settings.pointerAttention);
   // Voice/instructions apply live to an ongoing session.
   client?.updateSession({ voice: settings.voice, instructions: effectiveInstructions() });
 });
@@ -898,7 +915,7 @@ async function boot() {
   attachBtn.disabled = false;
 
   // Debug handles
-  Object.assign(window, { stage, getClient: () => client });
+  Object.assign(window, { stage, pointerAttention, getClient: () => client });
 }
 
 void boot();

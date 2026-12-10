@@ -112,3 +112,37 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
 - **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
 - **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.
+
+### 2026-12-10 — UI tests failed with `ERR_MODULE_NOT_FOUND: jsdom`
+
+- **Symptom:** `node demo/tests/test-capture-ui.mjs`, `test-dom.mjs`, `test-gestures.mjs`, and `test-lip-profile-ui.mjs` exited 1 with `ERR_MODULE_NOT_FOUND` (ESM loader, package `jsdom`).
+- **Cause:** The workspace snapshot's `node_modules` did not contain the declared devDependency `jsdom` (same environment gap already documented above; not caused by source changes).
+- **Resolution:** `bun install --frozen-lockfile` with the pinned Bun at `/home/user/.cache/gemma-avatar-bun/1.4.5/node_modules/.bin/bun` restored `jsdom@26.1.0` plus 39 packages.
+- **Verification:** All four tests passed afterwards; the full suite reached 23/24 `.mjs` (remaining failure was `test-router-live`, see next entry).
+
+### 2026-12-10 — `test-dom.mjs` failed: missing `/tmp/gemma-tests/prod.html`
+
+- **Symptom:** `test-dom.mjs` threw ENOENT reading `/tmp/gemma-tests/prod.html`.
+- **Cause:** The file is a live-served-HTML capture kept in `/tmp`, which does not survive sandbox snapshots; the test harness expects it to be regenerated.
+- **Resolution:** Re-captured with `curl -s http://127.0.0.1:3000/ -o /tmp/gemma-tests/prod.html` after the preview was up.
+- **Verification:** `test-dom.mjs` passed 10/10.
+
+### 2026-12-10 — live preview served a stale `index.html` after an edit
+
+- **Symptom:** After adding the pointer-attention Settings control, `grep` found the control in source `index.html` (1 hit) but the served page returned 0 hits, while older markup (`subtitles-toggle`) was present.
+- **Cause (confirmed):** The Bun dev server had compiled the imported HTML at process start and did not recompile it after the on-disk `index.html` changed during the same process lifetime.
+- **Resolution:** Restarted the managed `Shared avatar preview` process (this session's own process; ports `3000`/`8765` re-bound). Note: a browser tab that was polling the old process will show a stale tunnel until the page is refreshed — the known stale-tunnel pattern above.
+- **Verification:** The re-captured page contains the new control, the served JS bundle (`/chunk-*.js`) contains `PointerAttention`/`reachAt`/`pointer-attention-toggle`, and `/` plus `POST /api/session` returned 200. `test-dom.mjs` 10/10 and the live tunnel suite 55/55 passed after the restart.
+
+### 2026-12-10 — `test-router-live.mjs` failed with `ECONNREFUSED 127.0.0.1:3001`
+
+- **Symptom:** The test exited 1 at its first `fetch`, connection refused on port `3001`.
+- **Cause (from the test's own header):** it requires an isolated router instance (`BACKEND_ROUTER_KEY=router-test-only`, `PORT=3001`, no legacy upstream) plus the mock backend on `8765`; no such instance was running. Environment-dependent, not a regression from source changes.
+- **Resolution:** Started a temporary `bun ./index.ts` with those env vars, ran the test, then stopped the temporary instance (port `3001` confirmed closed afterwards; the shared preview on `3000` was untouched).
+- **Verification:** `test-router-live.mjs` passed ("Live router registration, authentication, grant and real WS-over-HTTP bridge passed"), bringing the suite to 24/24 `.mjs` + 2/2 `.py`.
+
+### 2026-12-10 — pointer attention brought onto the active branch
+
+- **Source:** New work on this session's branch (base `4132bbc`), not ported from any visible branch. `git fetch` showed only `origin/main` (`c4becc8`); no other Arena branch was pushed at the time, so overlap with unpushed work cannot be ruled out.
+- **Resolution:** Added `src/attention.js` (`PointerAttention`: throttle, deadzone, heartbeat, tap-vs-drag) and `AvatarStage` pointer-gaze/reach policy + telemetry (`lookAtPointer`, `reachAt`, `pointerAttentionState`), wired through `src/app.js` with a persisted Settings toggle in `index.html`. See `ATTENTION.md`.
+- **Verification:** New `demo/tests/test-pointer-attention.mjs` passed 55/55. Full suite 24/24 `.mjs` + 2/2 `.py` (live tunnel 55/55, gesture UI, avatar controls, body feedback all green). Live smoke: served HTML and JS bundle contain the feature; `/` and `POST /api/session` returned 200. Rendered-motion quality on the actual avatar was **not** verified (no browser in this sandbox).

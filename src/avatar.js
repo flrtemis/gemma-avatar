@@ -26,6 +26,16 @@ import { HeadAudio } from "./vendor/headaudio.min.mjs";
 const HEADAUDIO_WORKLET_URL = "/vendor/headworklet.min.mjs";
 const HEADAUDIO_MODEL_URL = "/vendor/model-en-mixed.bin";
 
+/** Pointer attention applies only in these conversation states: while a
+ *  conversation is running, turn-taking choreography owns the eyes and head. */
+const POINTER_RESTING_STATES = new Set(["idle", "closed"]);
+/** How long an explicit look_at tool request keeps pointer gaze from steering. */
+const EXPLICIT_GAZE_GRACE_MS = 250;
+/** A reached hand holds this long before easing back to the rest pose. */
+const REACH_HOLD_MS = 1400;
+
+const iso = (ms) => new Date(ms).toISOString();
+
 export class AvatarStage {
   /** @param {HTMLElement} container */
   constructor(container) {
@@ -40,6 +50,22 @@ export class AvatarStage {
     this._lastSpeechEnded = 0;
     this.lastGazeRequest = null;
     this.idleStyle = "attentive";
+    /** Last status handed to setConversationState (defaults to resting). */
+    this.conversationState = "idle";
+    // Pointer attention: policy + telemetry. Clock and scheduler are fields so
+    // tests can drive time without fake-timer harnesses.
+    this._gazeHoldUntil = 0;
+    this._reachReleaseTimer = null;
+    this._now = () => Date.now();
+    this._schedule = (fn, ms) => setTimeout(fn, ms);
+    this._unschedule = (id) => clearTimeout(id);
+    this._pointerAttention = {
+      enabled: true,
+      lastGaze: null,
+      lastGazeSkipped: null,
+      lastReach: null,
+      lastReachSkipped: null,
+    };
   }
 
   /**
@@ -179,6 +205,7 @@ export class AvatarStage {
    * @param {string} status
    */
   setConversationState(status) {
+    this.conversationState = status;
     const head = this.head;
     if (!head) return;
     switch (status) {
@@ -218,6 +245,126 @@ export class AvatarStage {
       ...readBodyState(this.head, this.lastGestureRequest),
       gaze: { lastAcceptedRequest: this.lastGazeRequest },
       idleStyle: this.idleStyle,
+      pointerAttention: this.pointerAttentionState(),
+    };
+  }
+
+  // ── Pointer attention ────────────────────────────────────────────────
+  // Gaze comes from real pointer events; reach hit-tests use the engine's
+  // three.js ray cast (touchAt). Neither reads a camera or a microphone.
+
+  /** @param {boolean} enabled */
+  setPointerAttentionEnabled(enabled) {
+    this._pointerAttention.enabled = Boolean(enabled);
+  }
+
+  /**
+   * Shared admission policy for pointer-driven gaze and reach. Every reason
+   * is a real ownership rule: choreography, speech, or an explicit gesture
+   * already owns the body part the pointer would steer.
+   * @param {"gaze" | "reach"} kind
+   * @returns {{ ok: boolean, reason?: string }}
+   */
+  _pointerPolicy(kind) {
+    const head = this.head;
+    const p = this._pointerAttention;
+    if (!p.enabled) return { ok: false, reason: "disabled" };
+    if (!head?.armature || !head?.camera) return { ok: false, reason: "rig_not_ready" };
+    if (!POINTER_RESTING_STATES.has(this.conversationState)) return { ok: false, reason: "conversation_active" };
+    if (head.isSpeaking) return { ok: false, reason: "speaking" };
+    // Hand poses set head.gesture; authored/head gestures are tagged queue
+    // entries; the untagged `lookat` entries are how gaze itself runs.
+    if (head.gesture || (head.animQueue ?? []).some((a) => a?.gesture)) {
+      return { ok: false, reason: "gesture_active" };
+    }
+    if (kind === "gaze" && this._now() < this._gazeHoldUntil) return { ok: false, reason: "explicit_gaze" };
+    return { ok: true };
+  }
+
+  /**
+   * Steer eyes/head toward a viewport point from real pointer input.
+   * @param {number} x clientX-style viewport coordinate
+   * @param {number} y clientY-style viewport coordinate
+   * @param {number} [ms] hold time passed to the engine's lookAt
+   * @returns {{ attempted: boolean, reason?: string }}
+   */
+  lookAtPointer(x, y, ms = 900) {
+    const p = this._pointerAttention;
+    const reject = (reason) => {
+      p.lastGazeSkipped = { reason, at: iso(this._now()) };
+      return { attempted: false, reason };
+    };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return reject("invalid_coordinates");
+    const policy = this._pointerPolicy("gaze");
+    if (!policy.ok) return reject(policy.reason);
+    this.head.lookAt(x, y, ms);
+    p.lastGaze = { x, y, at: iso(this._now()) };
+    return { attempted: true };
+  }
+
+  /**
+   * Reach toward a viewport point with the nearest hand (engine IK + ray
+   * cast). On a hit the pose holds briefly, then the arms ease back to rest
+   * (the same restore path the engine uses for a missed touch).
+   * @param {number} x clientX-style viewport coordinate
+   * @param {number} y clientY-style viewport coordinate
+   * @returns {{ attempted: boolean, hit?: boolean, reason?: string }}
+   */
+  reachAt(x, y) {
+    const p = this._pointerAttention;
+    const reject = (reason) => {
+      p.lastReachSkipped = { reason, at: iso(this._now()) };
+      return { attempted: false, reason };
+    };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return reject("invalid_coordinates");
+    const policy = this._pointerPolicy("reach");
+    if (!policy.ok) return reject(policy.reason);
+    let hit = false;
+    try {
+      // The engine ray-casts the avatar mesh; `true` means the point is
+      // actually on the avatar from the current camera.
+      hit = this.head.touchAt(x, y) === true;
+    } catch {
+      return reject("engine_error");
+    }
+    p.lastReach = { x, y, hit, at: iso(this._now()) };
+    // A miss already ran the engine's restore path; only a hit needs release.
+    if (hit) {
+      if (this._reachReleaseTimer != null) {
+        this._unschedule(this._reachReleaseTimer);
+        this._reachReleaseTimer = null;
+      }
+      this._reachReleaseTimer = this._schedule(() => {
+        this._reachReleaseTimer = null;
+        const head = this.head;
+        if (!head?.armature) return;
+        // If a gesture took the arms meanwhile, it owns them (and stopGesture
+        // restores them); a far off-viewport tap is the engine's miss path.
+        if (head.gesture || (head.animQueue ?? []).some((a) => a?.gesture)) return;
+        try {
+          head.touchAt(-1e6, -1e6);
+        } catch {
+          // rig went away; nothing to restore
+        }
+      }, REACH_HOLD_MS);
+    }
+    return { attempted: true, hit };
+  }
+
+  /** Honest runtime snapshot for get_avatar_state and the body inspector. */
+  pointerAttentionState() {
+    const p = this._pointerAttention;
+    return {
+      enabled: p.enabled,
+      lastGaze: p.lastGaze ? { ...p.lastGaze } : null,
+      lastGazeSkipped: p.lastGazeSkipped ? { ...p.lastGazeSkipped } : null,
+      lastReach: p.lastReach ? { ...p.lastReach } : null,
+      lastReachSkipped: p.lastReachSkipped ? { ...p.lastReachSkipped } : null,
+      evidence: "pointer_input_events_and_engine_ray_cast",
+      note:
+        "Driven by the user's own pointer input events and the engine's three.js ray cast. " +
+        "Not camera or microphone perception: no frames or audio samples are read. A reach hit " +
+        "only means the ray intersected the avatar mesh from the current camera.",
     };
   }
 
@@ -259,6 +406,8 @@ export class AvatarStage {
         head.lookAt(x, y, milliseconds);
       }
       this.lastGazeRequest = { target, duration, acceptedAt: new Date().toISOString() };
+      // An explicit gaze command outranks pointer-driven gaze for its span.
+      this._gazeHoldUntil = this._now() + milliseconds + EXPLICIT_GAZE_GRACE_MS;
       return `Looking ${target} · ${duration.toFixed(1)}s.`;
     }
     if (name === "set_mood") {

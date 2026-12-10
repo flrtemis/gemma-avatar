@@ -45,13 +45,18 @@ Face's speech-to-speech backend: mic PCM16 @ 16 kHz goes up as
   The s2s playback worklet is routed into TalkingHead's audio graph
   (`audioAnalyzerNode → audioSpeechGainNode → reverb → speakers`) and HeadAudio
   taps the speech gain node.
-- **The model plays the avatar** — three function tools are declared to the
-  backend: `set_mood`, `make_hand_gesture`, `make_facial_expression`. Gemma
-  calls them mid-conversation (smiles when greeting, shrugs when unsure,
-  thumbs-up when agreeing).
+- **The model plays the avatar** — six function tools are declared to the
+  backend: `set_mood`, `set_idle_style`, `look_at`, `make_hand_gesture`,
+  `make_facial_expression`, and `get_avatar_state`. Gemma calls them
+  mid-conversation (smiles when greeting, shrugs when unsure, thumbs-up when
+  agreeing).
 - **Choreography** — client statuses drive presence: the avatar makes eye
   contact when you start talking, gestures with its hands on new utterances,
   and barge-in clears the playback buffer so the mouth settles instantly.
+- **Pointer attention** — with no conversation running, her eyes follow your
+  cursor and a tap on the stage makes a hand reach toward that point (real
+  pointer events + the engine's ray cast; never camera sensing — see
+  [ATTENTION.md](ATTENTION.md)).
 
 ## Run it
 
@@ -85,6 +90,7 @@ index.ts                    Bun server: HTML import + /api/session proxy + stati
 index.html                  App shell (avatar hero, caption, subtitles, settings)
 src/app.js                  Session wiring, tool executor, UI state
 src/avatar.js               AvatarStage: TalkingHead + HeadAudio + choreography
+src/attention.js            Pointer attention: throttled gaze + tap-to-reach input policy
 src/s2s/s2s-ws-client.js    Realtime WS client (vendored from the Space; orb removed,
                             injectable output node + worklet base URL + shared-ctx close)
 src/s2s/codec.js            PCM/base64 + transcript helpers (vendored, unchanged)
