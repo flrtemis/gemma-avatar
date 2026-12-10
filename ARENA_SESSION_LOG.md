@@ -112,3 +112,18 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
 - **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
 - **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.
+
+### 2026-12-10 — remote-branch review wildcard used as a Git ref
+
+- **Symptom:** Branch comparison command reported `fatal: Not a valid object name refs/remotes/origin/arena/*`.
+- **Command:** `for ref in refs/remotes/origin/arena/*; do ... git diff HEAD "$ref" ...; done`
+- **Cause:** Confirmed shell path globbing does not enumerate Git references; the wildcard remained literal because Git refs are not filesystem entries.
+- **Resolution:** Enumerate the fetched refs with `git for-each-ref` and rerun the comparisons. No source files were modified.
+- **Verification:** Enumerating with `git for-each-ref` succeeded; fetched branch tips and changed-path summaries were reviewed. No claim/handoff artifact matching the searched names was found in the working tree or fetched branch trees.
+- **Clarification:** The filename scan also matched `node_modules/three/src/nodes/materialx/DISCLAIMER.md` because the substring `claim` appears inside `DISCLAIMER`. This is a third-party disclaimer, not a task/handoff note; no dedicated claim/handoff artifact was found.
+
+### 2026-12-10 — bounded S2S connection setup
+
+- **Observation:** Session/queue HTTP requests could remain pending without a deadline; closing did not abort an in-flight request; a WebSocket opening promise had no close-before-open path or timeout; and `connect()` could return before the server's `session.created` readiness event.
+- **Resolution:** Added configurable per-request, socket-open, and session-ready deadlines; abort active request/socket setup on close; retry timed-out queue polls; reject and close failed/stalled socket setup; stop microphone tracks granted after cancellation.
+- **Verification:** 15 deterministic connection-lifecycle scenarios pass. A live S2S client smoke test completed the session grant, HTTP tunnel, `session.created`, and `session.update` flow. Protocol E2E passed 12/12; tunnel E2E passed 55/55; JavaScript syntax and `git diff --check` passed.

@@ -69,6 +69,13 @@
  *   from which the `mic-capture.js` / `audio-playback.js` AudioWorklet modules
  *   are served. Defaults to "/worklets/". (The original resolved them relative
  *   to import.meta.url, which breaks once this module is bundled.)
+ * @property {number} [requestTimeoutMs] Maximum duration of each session/queue
+ *   HTTP request before it is aborted (default 15 seconds). Queue polling
+ *   retries a timed-out request without losing its place.
+ * @property {number} [webSocketOpenTimeoutMs] Maximum duration of the realtime
+ *   transport's opening handshake (default 30 seconds).
+ * @property {number} [sessionReadyTimeoutMs] Maximum wait after transport open
+ *   for the server's `session.created` event (default 15 seconds).
  * @property {ToolDef[]} [tools] Function tools declared to the backend in the
  *   initial `session.update`. The model decides when to call them; the caller
  *   executes and replies via `sendToolOutput` + `requestResponse`.
@@ -148,10 +155,21 @@ export class S2sWsRealtimeClient extends EventTarget {
       : options.loadBalancerUrl
         ? `${trimTrailingSlash(options.loadBalancerUrl)}/session`
         : "";
+    this._requestTimeoutMs = Number.isFinite(options.requestTimeoutMs)
+      ? Math.max(1, options.requestTimeoutMs)
+      : 15_000;
+    this._webSocketOpenTimeoutMs = Number.isFinite(options.webSocketOpenTimeoutMs)
+      ? Math.max(1, options.webSocketOpenTimeoutMs)
+      : 30_000;
+    this._sessionReadyTimeoutMs = Number.isFinite(options.sessionReadyTimeoutMs)
+      ? Math.max(1, options.sessionReadyTimeoutMs)
+      : 15_000;
     /** @type {(() => Promise<MediaStream>) | null} Lazy mic acquisition (post-grant). */
     this._acquireMic = options.acquireMic ?? null;
-    /** @type {boolean} Set by close() to abort a queue wait in progress. */
+    /** @type {boolean} Set by close() to abort all connection setup work. */
     this._closed = false;
+    /** @type {AbortController} Cancels in-flight session/queue requests and socket opening. */
+    this._connectAbort = new AbortController();
     /** @type {string} The active queue ticket id while waiting (else ""). */
     this._queueId = "";
     /** @type {((value?: void) => void) | null} Wakes the queue poll sleep early on close(). */
@@ -216,6 +234,13 @@ export class S2sWsRealtimeClient extends EventTarget {
     /** @type {Promise<void> | null} */
     this._readyPromise = null;
     this._sessionConfigured = false;
+    this._sessionCreated = false;
+    /** @type {Error | null} */
+    this._sessionReadyError = null;
+    /** @type {(() => void) | null} */
+    this._sessionReadyResolve = null;
+    /** @type {((error: Error) => void) | null} */
+    this._sessionReadyReject = null;
     this._debug = (() => { try { return localStorage.getItem("s2s.debug") === "1"; } catch { return false; } })();
   }
 
@@ -247,11 +272,12 @@ export class S2sWsRealtimeClient extends EventTarget {
   }
 
   /**
-   * Full handshake. Resolves once the WS is open AND the audio pipeline is
-   * ready to send/receive samples.
+   * Full handshake. Resolves once the transport is open, the audio pipeline
+   * is ready, and the server has announced its `session.created` event.
    * @returns {Promise<void>}
    */
   async connect() {
+    if (this._closed) throw _codedError("connect aborted", "aborted");
     if (this._ws) throw new Error("Already connected");
 
     let connectUrl;
@@ -284,13 +310,72 @@ export class S2sWsRealtimeClient extends EventTarget {
     // permission up front, so this is silent and the 'in use' indicator lights
     // only for a real, connecting session (never during a queue wait).
     if (!this.options.micStream && this._acquireMic) {
-      this.options.micStream = await this._acquireMic();
+      const stream = await this._acquireMic();
+      // A permission prompt can outlive the user cancelling the session. Do not
+      // keep newly-granted tracks alive or start a transport after that close.
+      if (this._closed) {
+        for (const track of stream?.getTracks?.() ?? []) track.stop();
+        throw _codedError("connect aborted", "aborted");
+      }
+      this.options.micStream = stream;
     }
+    if (this._closed) throw _codedError("connect aborted", "aborted");
 
     // Spin up the AudioContext + worklets in parallel with the WS dial.
     const audioReady = this._setupAudio();
     const wsReady = this._openWebSocket(connectUrl);
     await Promise.all([audioReady, wsReady]);
+    await this._waitForSessionCreated();
+    if (this._closed) throw _codedError("connect aborted", "aborted");
+    if (this._status === "closed" || this._status === "error") {
+      throw this._sessionReadyError ?? new Error("Realtime session closed during connection setup");
+    }
+  }
+
+  /** Wait for the first server-side session event after transport open. */
+  _waitForSessionCreated() {
+    if (this._closed) return Promise.reject(_codedError("connect aborted", "aborted"));
+    if (this._sessionReadyError) return Promise.reject(this._sessionReadyError);
+    if (this._sessionCreated) return Promise.resolve();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timeout = 0;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this._connectAbort.signal.removeEventListener("abort", onAbort);
+        if (this._sessionReadyResolve === markReady) this._sessionReadyResolve = null;
+        if (this._sessionReadyReject === markFailed) this._sessionReadyReject = null;
+      };
+      const settle = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(value);
+      };
+      const markReady = () => settle(resolve);
+      const markFailed = (error) => settle(reject, error);
+      const onAbort = () => markFailed(_codedError("connect aborted", "aborted"));
+
+      this._sessionReadyResolve = markReady;
+      this._sessionReadyReject = markFailed;
+      this._connectAbort.signal.addEventListener("abort", onAbort, { once: true });
+      timeout = setTimeout(() => {
+        markFailed(_codedError(
+          `Server session did not become ready within ${this._sessionReadyTimeoutMs} ms`,
+          "timeout",
+          { timeoutMs: this._sessionReadyTimeoutMs },
+        ));
+        try {
+          if (this._ws && this._ws.readyState <= WebSocket.OPEN) {
+            this._ws.close(1000, "session handshake timed out");
+          }
+        } catch {
+          // The timeout has already rejected connect(); closing is best-effort.
+        }
+      }, this._sessionReadyTimeoutMs);
+      if (this._connectAbort.signal.aborted) onAbort();
+    });
   }
 
   /**
@@ -354,35 +439,98 @@ export class S2sWsRealtimeClient extends EventTarget {
   }
 
   /**
+   * Bound one connection-setup request and abort its underlying fetch/body read
+   * on timeout or client close. Promise.race also bounds the wait if a fetch
+   * implementation ignores AbortSignal.
+   * @template T
+   * @param {string} label
+   * @param {(signal: AbortSignal) => Promise<T>} operation
+   * @param {number} [timeoutMs]
+   * @returns {Promise<T>}
+   */
+  _withRequestDeadline(label, operation, timeoutMs = this._requestTimeoutMs) {
+    if (this._closed || this._connectAbort.signal.aborted) {
+      return Promise.reject(_codedError("connect aborted", "aborted"));
+    }
+
+    const controller = new AbortController();
+    let timeout = 0;
+    let rejectCancelled;
+    const onAbort = () => {
+      controller.abort();
+      rejectCancelled?.(_codedError("connect aborted", "aborted"));
+    };
+    const cancelled = new Promise((_, reject) => {
+      rejectCancelled = reject;
+      this._connectAbort.signal.addEventListener("abort", onAbort, { once: true });
+      if (this._connectAbort.signal.aborted) onAbort();
+    });
+    const deadline = new Promise((_, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(_codedError(`${label} timed out after ${timeoutMs} ms`, "timeout", { timeoutMs }));
+      }, timeoutMs);
+    });
+    const task = Promise.resolve().then(() => operation(controller.signal));
+
+    return Promise.race([task, deadline, cancelled])
+      .then((value) => {
+        if (this._closed) throw _codedError("connect aborted", "aborted");
+        return value;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        this._connectAbort.signal.removeEventListener("abort", onAbort);
+        if (!controller.signal.aborted) controller.abort();
+      });
+  }
+
+  /**
    * POST /session once. Returns either a granted session or a queue ticket.
+   * The request and small JSON body read share one finite deadline.
    * @returns {Promise<{ state: "granted", grant: WsSessionInfo } | { state: "queued", queueId: string, position: number, pollIntervalS: number }>}
    */
   async _postSession() {
     const url = this._sessionUrl;
     console.log("[ws] POST", url);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
+    const result = await this._withRequestDeadline("Session request", async (signal) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal,
+      });
+      if (response.status === 402 || response.status === 503) {
+        return {
+          status: response.status,
+          json: await response.json().catch(() => ({})),
+        };
+      }
+      if (!response.ok) {
+        return {
+          status: response.status,
+          text: await response.text().catch(() => ""),
+        };
+      }
+      return { status: response.status, json: await response.json() };
     });
-    if (response.status === 402) {
+    if (result.status === 402) {
       // The session proxy refused: today's per-tier time budget is spent. Surface
       // it as a typed error so the UI shows the limit modal, not a crash.
-      const body = /** @type {any} */ (await response.json().catch(() => ({})));
+      const body = /** @type {any} */ (result.json);
       throw _codedError("Daily conversation limit reached", "limit", { tier: body?.tier });
     }
-    if (response.status === 503) {
-      const body = /** @type {any} */ (await response.json().catch(() => ({})));
+    if (result.status === 503) {
+      const body = /** @type {any} */ (result.json);
       if (body?.state === "at_capacity") {
         throw _codedError("The queue is full — try again shortly.", "queue-full");
       }
       throw new Error("/session failed (503)");
     }
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new Error(`/session failed (${response.status}): ${text}`);
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`/session failed (${result.status}): ${result.text ?? ""}`);
     }
-    const json = /** @type {any} */ (_asObject(await response.json()));
+    const json = /** @type {any} */ (_asObject(result.json));
     if (!json) throw new Error("/session returned invalid JSON payload");
     if (json.state === "queued") {
       return {
@@ -411,25 +559,39 @@ export class S2sWsRealtimeClient extends EventTarget {
       await this._queueSleep(intervalMs);
       if (this._closed) throw _codedError("queue wait aborted", "aborted");
 
-      let response;
+      let result;
       try {
-        response = await fetch(`api/queue/${encodeURIComponent(this._queueId)}`, {
-          headers: { "Content-Type": "application/json" },
+        result = await this._withRequestDeadline("Queue poll", async (signal) => {
+          const response = await fetch(`api/queue/${encodeURIComponent(this._queueId)}`, {
+            headers: { "Content-Type": "application/json" },
+            signal,
+          });
+          if (response.status === 402 || response.ok) {
+            return {
+              status: response.status,
+              ok: response.ok,
+              json: await response.json().catch(() => null),
+            };
+          }
+          return { status: response.status, ok: false, json: null };
         });
-      } catch {
-        continue; // network blip — keep our place, retry next tick
+      } catch (err) {
+        if (this._closed || err?.code === "aborted") {
+          throw _codedError("queue wait aborted", "aborted");
+        }
+        continue; // timed-out/network blip — keep our place, retry next tick
       }
 
-      if (response.status === 402) {
-        const body = /** @type {any} */ (await response.json().catch(() => ({})));
+      if (result.status === 402) {
+        const body = /** @type {any} */ (_asObject(result.json)) ?? {};
         throw _codedError("Daily conversation limit reached", "limit", { tier: body?.tier });
       }
-      if (response.status === 404) {
+      if (result.status === 404) {
         throw _codedError("Queue timed out", "queue-expired");
       }
-      if (!response.ok) continue; // 502/503 — transient, retry
+      if (!result.ok) continue; // 5xx — transient, retry
 
-      const json = /** @type {any} */ (_asObject(await response.json().catch(() => null)));
+      const json = /** @type {any} */ (_asObject(result.json));
       if (!json) continue;
       if (json.state === "queued") {
         this._emitQueue(json.position);
@@ -543,6 +705,7 @@ export class S2sWsRealtimeClient extends EventTarget {
   /** @param {string} connectUrl */
   /** @returns {Promise<void>} */
   _openWebSocket(connectUrl) {
+    if (this._closed) return Promise.reject(_codedError("connect aborted", "aborted"));
     return new Promise((/** @type {(value?: void) => void} */ resolve, reject) => {
       // ws(s):// dials a real WebSocket. An http(s):// URL rides the long-poll
       // HTTP tunnel instead — for proxies that drop WebSocket upgrades (the
@@ -553,24 +716,70 @@ export class S2sWsRealtimeClient extends EventTarget {
       ws.binaryType = "arraybuffer";
       this._ws = ws;
 
-      const onceOpen = () => {
+      let settled = false;
+      let timeout = 0;
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
         ws.removeEventListener("open", onceOpen);
         ws.removeEventListener("error", onceErr);
-        resolve();
+        ws.removeEventListener("close", onceClose);
+        this._connectAbort.signal.removeEventListener("abort", onAbort);
+        callback(value);
       };
+      const onceOpen = () => finish(resolve);
       const onceErr = (/** @type {Event} */ e) => {
-        ws.removeEventListener("open", onceOpen);
-        ws.removeEventListener("error", onceErr);
-        reject(new Error(`WebSocket failed to open: ${e?.type ?? "error"}`));
+        const error = this._closed
+          ? _codedError("connect aborted", "aborted")
+          : new Error(`WebSocket failed to open: ${e?.type ?? "error"}`);
+        finish(reject, error);
+        try {
+          if (ws.readyState <= WebSocket.OPEN) ws.close(1000, "connection failed");
+        } catch {
+          // The open promise has already rejected; teardown is best-effort.
+        }
       };
+      const onceClose = (/** @type {CloseEvent} */ e) => {
+        const error = this._closed
+          ? _codedError("connect aborted", "aborted")
+          : _codedError(
+              `WebSocket closed before opening (${e?.code ?? "unknown"})${e?.reason ? ` ${e.reason}` : ""}`,
+              "connect-failed",
+            );
+        finish(reject, error);
+      };
+      const onAbort = () => finish(reject, _codedError("connect aborted", "aborted"));
+
       ws.addEventListener("open", onceOpen);
       ws.addEventListener("error", onceErr);
-
+      ws.addEventListener("close", onceClose);
       ws.addEventListener("message", (/** @type {MessageEvent} */ e) => this._onWsMessage(e.data));
       ws.addEventListener("close", (/** @type {CloseEvent} */ e) => this._onWsClose(e));
       ws.addEventListener("error", (/** @type {Event} */ e) => {
         console.error("[ws] socket error", e);
       });
+      this._connectAbort.signal.addEventListener("abort", onAbort, { once: true });
+      if (this._connectAbort.signal.aborted) {
+        onAbort();
+        return;
+      }
+
+      timeout = setTimeout(() => {
+        finish(
+          reject,
+          _codedError(
+            `WebSocket opening timed out after ${this._webSocketOpenTimeoutMs} ms`,
+            "timeout",
+            { timeoutMs: this._webSocketOpenTimeoutMs },
+          ),
+        );
+        try {
+          if (ws.readyState <= WebSocket.OPEN) ws.close(1000, "connection timed out");
+        } catch {
+          // The timeout has already rejected connect(); closing is best-effort.
+        }
+      }, this._webSocketOpenTimeoutMs);
     });
   }
 
@@ -636,6 +845,8 @@ export class S2sWsRealtimeClient extends EventTarget {
 
     switch (type) {
       case "session.created":
+        this._sessionCreated = true;
+        this._sessionReadyResolve?.();
         // Demo-ness can also be announced here (direct mode has no grant).
         if (event.session?.demo_voice ?? event.session?.demoVoice) {
           this._demoVoice = true;
@@ -909,7 +1120,14 @@ export class S2sWsRealtimeClient extends EventTarget {
   _onWsClose(ev) {
     console.log("[ws] socket closed:", ev.code, ev.reason);
     stopDemoSpeech();
-    if (this._status === "closed" || this._status === "error") return;
+    if (this._closed || this._status === "closed" || this._status === "error") return;
+    if (!this._sessionCreated) {
+      this._sessionReadyError = _codedError(
+        `WebSocket closed before session.created (${ev.code}) ${ev.reason || ""}`.trim(),
+        "connect-failed",
+      );
+      this._sessionReadyReject?.(this._sessionReadyError);
+    }
     if (ev.code === 1000) {
       this._setStatus("closed");
     } else {
@@ -1116,9 +1334,10 @@ export class S2sWsRealtimeClient extends EventTarget {
   }
 
   async close() {
-    // Abort a queue wait in progress: flag it and wake the poll sleep so
-    // `_pollQueue` throws "aborted" and connect() unwinds cleanly.
+    // Abort setup HTTP/socket waits as well as a queue sleep so connect() always
+    // unwinds promptly when the user closes a pending session.
     this._closed = true;
+    this._connectAbort.abort();
     if (this._queueWake) {
       clearTimeout(this._queueTimer);
       const wake = this._queueWake;
