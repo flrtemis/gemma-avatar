@@ -10,7 +10,7 @@ Examples:
   python3 demo/convoctl.py '{"action":"mood","mood":"happy"}'
   python3 demo/convoctl.py '{"action":"expression","emoji":"😊"}'
 
-The relay is started with `bun run preview:arena`. Optional env:
+The relay is started with `bash demo/start-shared-preview.sh` (this bootstraps Bun if needed). Optional env:
   CONVO_URL  (default http://127.0.0.1:3000)
   CONVO_DIR  (default <repository>/.convo; shared with the preview server)
 """
@@ -64,7 +64,7 @@ try:
 except OSError:
     fail(
         "missing relay key",
-        f"relay key not found at {key_path}; start the shared preview with `bun run preview:arena` first",
+        f"relay key not found at {key_path}; start the shared preview with `bash demo/start-shared-preview.sh` first",
         2,
     )
 
@@ -105,7 +105,7 @@ except (urllib.error.URLError, TimeoutError) as exc:
     fail(
         "connection failure",
         f"cannot reach the configured preview API ({type(reason).__name__}: {reason}); "
-        "start the shared preview with `bun run preview:arena` or set CONVO_URL",
+        "start the shared preview with `bash demo/start-shared-preview.sh` or set CONVO_URL",
     )
 except (json.JSONDecodeError, UnicodeDecodeError):
     fail("invalid API response", "preview returned a response that was not valid JSON")

@@ -6,15 +6,15 @@ At the start of an Arena Agent Mode session in this repository, before handling 
 
 1. Read `ARENA_SESSION_LOG.md` for the last known startup state and prior errors.
 2. Check whether the shared preview (port `3000`) and conversation bridge (port `8765`) are already listening. Do not restart a healthy running preview.
-2. If both are down, start one managed background process with `start_process`:
+3. If both are down, start one managed background process with `start_process`:
    - Name: `Shared avatar preview`
-   - Command: `bun run preview:arena`
+   - Command: `bash demo/start-shared-preview.sh`
    - Working directory: repository root
-   - The launcher restores locked JS dependencies if the workspace snapshot lacks `node_modules`.
-3. Wait for port `3000` with the process wait tool. Confirm the relay starts on `8765` from its logs. Do not ask the user to start either service manually.
-4. If only one service is alive, start only the missing one as a managed background process, without interrupting the healthy service:
-   - Relay: `CONVO_DIR="$PWD/.convo" PORT=8765 bun demo/mock-s2s.js`
-   - Preview: `NODE_ENV=production PORT=3000 SESSION_PROXY_URL=http://127.0.0.1:8765 UPSTREAM_WS=ws://127.0.0.1:8765/v1/realtime bun ./index.ts`
+   - The launcher bootstraps pinned Bun from npm if missing, then restores locked JS dependencies if the workspace snapshot lacks `node_modules`.
+4. Wait for port `3000` with the process wait tool. Confirm the relay starts on `8765` from its logs. Do not ask the user to start either service manually.
+5. If only one service is alive, start only the missing one as a managed background process, without interrupting the healthy service:
+   - Relay only: `ARENA_START=relay bash demo/start-shared-preview.sh`
+   - Preview only: `ARENA_START=preview bash demo/start-shared-preview.sh`
    Report only if recovery fails.
 
 The launcher stores runtime conversation data under `.convo/`, which is ignored by Git. Never print or disclose `.convo/key.txt`.

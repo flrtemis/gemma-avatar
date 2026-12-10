@@ -13,14 +13,14 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 ## Recovery recipe
 
 1. Check whether ports `3000` (preview) and `8765` (conversation bridge) are already listening; reuse healthy processes.
-2. If both are down, use Arena's managed process launcher from the repository root with `bun run preview:arena`. This starts both services together and keeps them under one process handle.
+2. If both are down, use Arena's managed process launcher from the repository root with `bash demo/start-shared-preview.sh`. It bootstraps pinned Bun through npm if necessary, then starts both services together under one process handle.
 3. Wait for port `3000`; confirm the bridge's `8765` startup line. The preview root and `POST /api/session` should respond successfully.
 4. `demo/convoctl.py` is only a client for an already-running preview. It is not a server launcher. Use it only after startup has completed. It reads the same repository `.convo` directory as the app; `CONVO_DIR` may override it consistently.
 5. If a process dies unexpectedly, save the exit code and sanitized process output here before restarting. Do not expose the relay key.
 
 ## Current verified baseline — 2026-12-10
 
-- The shared launcher is `bun run preview:arena` (`demo/start-shared-preview.sh`). It starts the preview on `0.0.0.0:3000` and the conversation bridge on `0.0.0.0:8765`.
+- The shared launcher is `bash demo/start-shared-preview.sh`. It bootstraps Bun `1.4.5` from npm when absent, then starts the preview on `0.0.0.0:3000` and the conversation bridge on `0.0.0.0:8765`.
 - Since `node_modules` is not guaranteed to survive a fresh workspace snapshot, the launcher checks required packages and runs `bun install --frozen-lockfile` if they are missing.
 - `index.ts`, `demo/mock-s2s.js`, and `demo/convoctl.py` now resolve the conversation directory consistently from the repository root or `CONVO_DIR`, rather than relying on different working directories.
 - Smoke check: preview `/` and `POST /api/session` returned HTTP 200. Running `convoctl.py observe` from `/tmp` also succeeded against the preview.
@@ -41,6 +41,20 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Cause:** Expected SIGTERM during deliberate replacement of the old separately launched services with the combined launcher. This was not an application startup/runtime failure.
 - **Resolution:** Started `bun run preview:arena`; both ports bound successfully and remained healthy.
 - **Verification:** Preview and bridge startup logs appeared; live tunnel suite passed 55/55.
+
+### 2026-12-10 — fresh Arena branch had no Bun runtime
+
+- **Symptom:** The session log on remote branch `arena/55f2af52-gemma-avatar` reports Bun was not installed, so `bun install --frozen-lockfile` and the preview startup command could not run. The agent temporarily installed `jsdom` with npm to complete some UI tests; this did not verify server startup.
+- **Cause:** The launcher assumed the Bun executable was already provided by the sandbox, although JavaScript dependencies and the repository do not install Bun itself.
+- **Resolution:** Add `demo/ensure-bun.sh` to obtain pinned Bun `1.4.5` from the official npm package into the user cache when missing. Make the startup entry point invoke this helper before dependency installation, and change session instructions to call the Bash launcher directly.
+- **Verification:** Forced bootstrap from an empty temporary npm cache installed Bun `1.4.5`; launching the full preview through the Bash script with that bootstrap brought both ports up. The live tunnel suite passed 55/55.
+
+### 2026-12-10 — stale tunnel returned 502 during preview restart
+
+- **Symptom:** The browser logged one `tunnel-send-failed` trace with HTTP 502 immediately after the managed preview/relay restart.
+- **Cause:** Likely a browser tab polling a tunnel session created by the stopped relay; that session ID is not carried over to a new relay process. This is a hypothesis, not a server-start failure.
+- **Resolution:** The new server stayed up; a fresh tunnel was established by the E2E run.
+- **Verification:** Tunnel suite passed 55/55 after restart. If it recurs for the user, refresh/reconnect the page once; do not restart a healthy server solely for an old tunnel ID.
 
 ### 2026-12-10 — prior-session `convoctl.py` recovery failure (user-reported)
 
