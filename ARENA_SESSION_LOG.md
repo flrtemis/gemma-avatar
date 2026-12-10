@@ -146,3 +146,17 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** New work on this session's branch (base `4132bbc`), not ported from any visible branch. `git fetch` showed only `origin/main` (`c4becc8`); no other Arena branch was pushed at the time, so overlap with unpushed work cannot be ruled out.
 - **Resolution:** Added `src/attention.js` (`PointerAttention`: throttle, deadzone, heartbeat, tap-vs-drag) and `AvatarStage` pointer-gaze/reach policy + telemetry (`lookAtPointer`, `reachAt`, `pointerAttentionState`), wired through `src/app.js` with a persisted Settings toggle in `index.html`. See `ATTENTION.md`.
 - **Verification:** New `demo/tests/test-pointer-attention.mjs` passed 55/55. Full suite 24/24 `.mjs` + 2/2 `.py` (live tunnel 55/55, gesture UI, avatar controls, body feedback all green). Live smoke: served HTML and JS bundle contain the feature; `/` and `POST /api/session` returned 200. Rendered-motion quality on the actual avatar was **not** verified (no browser in this sandbox).
+### 2026-12-10 — remote-branch review wildcard used as a Git ref
+
+- **Symptom:** Branch comparison command reported `fatal: Not a valid object name refs/remotes/origin/arena/*`.
+- **Command:** `for ref in refs/remotes/origin/arena/*; do ... git diff HEAD "$ref" ...; done`
+- **Cause:** Confirmed shell path globbing does not enumerate Git references; the wildcard remained literal because Git refs are not filesystem entries.
+- **Resolution:** Enumerate the fetched refs with `git for-each-ref` and rerun the comparisons. No source files were modified.
+- **Verification:** Enumerating with `git for-each-ref` succeeded; fetched branch tips and changed-path summaries were reviewed. No claim/handoff artifact matching the searched names was found in the working tree or fetched branch trees.
+- **Clarification:** The filename scan also matched `node_modules/three/src/nodes/materialx/DISCLAIMER.md` because the substring `claim` appears inside `DISCLAIMER`. This is a third-party disclaimer, not a task/handoff note; no dedicated claim/handoff artifact was found.
+
+### 2026-12-10 — bounded S2S connection setup
+
+- **Observation:** Session/queue HTTP requests could remain pending without a deadline; closing did not abort an in-flight request; a WebSocket opening promise had no close-before-open path or timeout; and `connect()` could return before the server's `session.created` readiness event.
+- **Resolution:** Added configurable per-request, socket-open, and session-ready deadlines; abort active request/socket setup on close; retry timed-out queue polls; reject and close failed/stalled socket setup; stop microphone tracks granted after cancellation.
+- **Verification:** 15 deterministic connection-lifecycle scenarios pass. A live S2S client smoke test completed the session grant, HTTP tunnel, `session.created`, and `session.update` flow. Protocol E2E passed 12/12; tunnel E2E passed 55/55; JavaScript syntax and `git diff --check` passed.
