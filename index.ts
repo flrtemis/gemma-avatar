@@ -196,8 +196,10 @@ function getTunnel(sid: string, target = UPSTREAM_WS) {
 }
 
 /** Tunnel verbs on /api/rt-<sid>.json: GET= poll, POST= send, DELETE= close. */
+type RouteRequest = Request & { params: Record<string, string> };
+
 async function tunnelHttp(req: Request, body = "") {
-  const name = req.params.name ?? "";
+  const name = (req as RouteRequest).params.name ?? "";
   const m = /^(rt|r[a-f0-9]{32})-([A-Za-z0-9]+)\.json$/.exec(name);
   if (!m) return Response.json({ error: "Not found" }, { status: 404 });
   logReq("tunnel-" + req.method.toLowerCase(), req);
@@ -340,7 +342,7 @@ const server = Bun.serve({
       POST: async (req) => {
         logReq("shot", req);
         try {
-          const body = await req.json();
+          const body = await req.json() as { png?: unknown };
           const data = String(body?.png ?? "");
           const idx = data.indexOf("base64,");
           const b64 = idx >= 0 ? data.slice(idx + 7) : data;
@@ -461,7 +463,7 @@ const server = Bun.serve({
     "/rt": (req, server) => {
       logReq("rt-ws", req);
       if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-      if (server.upgrade(req, { data: {} })) return;
+      if (server.upgrade(req, { data: {} as unknown as undefined })) return;
       return new Response("WebSocket upgrade required", { status: 426 });
     },
 
@@ -517,27 +519,30 @@ const server = Bun.serve({
   websocket: {
     open: (ws) => {
       // Dial the upstream s2s backend and bridge frames both ways.
+      const state = (ws as unknown as { data: { up?: WebSocket; pending?: (string | ArrayBuffer | Uint8Array)[] } }).data;
       const up = new WebSocket(UPSTREAM_WS);
       up.binaryType = "arraybuffer";
-      ws.data.up = up;
-      ws.data.pending = [];
+      state.up = up;
+      state.pending = [];
       up.addEventListener("open", () => {
-        for (const m of ws.data.pending ?? []) up.send(typeof m === "string" ? m : new TextDecoder().decode(m));
-        ws.data.pending = [];
+        for (const m of state.pending ?? []) up.send(typeof m === "string" ? m : new TextDecoder().decode(m));
+        state.pending = [];
       });
       up.addEventListener("message", (e) => ws.send(e.data));
       up.addEventListener("close", () => ws.close());
       up.addEventListener("error", () => ws.close());
     },
     message: (ws, msg) => {
-      const up = /** @type {WebSocket} */ (ws.data.up);
+      const state = (ws as unknown as { data: { up?: WebSocket; pending?: (string | ArrayBuffer | Uint8Array)[] } }).data;
+      const up = state.up;
       if (!up) return;
       if (up.readyState === WebSocket.OPEN) up.send(typeof msg === "string" ? msg : new TextDecoder().decode(msg));
-      else (ws.data.pending ??= []).push(msg);
+      else (state.pending ??= []).push(msg);
     },
     close: (ws) => {
       try {
-        /** @type {WebSocket} */ (ws.data.up)?.close();
+        const state = (ws as unknown as { data: { up?: WebSocket } }).data;
+        state.up?.close();
       } catch {
         // already gone
       }

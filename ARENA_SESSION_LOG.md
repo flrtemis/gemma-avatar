@@ -112,3 +112,11 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
 - **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
 - **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.
+
+### 2026-12-10 — strict TypeScript check for server entrypoint
+
+- **Symptom:** `bun --check index.ts` reported ten TypeScript errors in Bun route params, screenshot JSON, WebSocket upgrade data, and WebSocket callback state.
+- **Cause:** Bun route parameter and upgrade data declarations were narrower than the runtime APIs, and `Request.json()` returned an untyped object under strict checking.
+- **Resolution:** Narrowly typed the route-parameter and screenshot payload boundaries, and typed the WebSocket state at its callback boundary without relaxing project-wide strictness.
+- **Validation:** `./node_modules/.bin/tsc --noEmit --pretty false` passed after the changes. The tunnel end-to-end suite passed 55/55. `bun --check` with no diagnostics proceeds to execute this server entrypoint; a first attempt collided with the already-running preview on port 3000 (EADDRINUSE), and an alternate-port attempt confirmed clean diagnostics by starting the server but timed out because it is long-running. The preview was not restarted.
+- **Environment cleanup:** Frozen install temporarily materialized jsdom dependencies and modified local TypeScript executable shims; those generated/unrelated changes were cleaned/restored. A subsequent direct `tsc` invocation after cleanup could not run because the restored shim is not executable; successful strict check evidence above predates cleanup.
