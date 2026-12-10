@@ -228,3 +228,25 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Cause:** Confirmed. The count was taken after the texture `source` fields had been rewritten.
 - **Resolution:** Count is taken from the source before any mutation.
 - **Verification:** Report now shows 17.
+### 2026-12-10 — session-start test matched the wrong comment syntax
+
+- **Symptom:** `node demo/tests/test-session-start.mjs` failed with an `AssertionError`; the app-wiring regex did not match `function startSession()`.
+- **Cause:** Confirmed test assertion expected a block comment after the function opening, while the implementation uses line comments. The parallel JavaScript syntax and `git diff --check` validations passed.
+- **Resolution:** Update the assertion to target the actual wrapper structure without depending on comment style.
+- **Retest:** `node demo/tests/test-session-start.mjs` passed; synchronous activation, permission-pending dedupe, typed-send coalescing, and retry after fulfillment/rejection/throw are covered.
+
+### 2026-12-10 — preview smoke assertion assumed a source module URL
+
+- **Symptom:** A Python smoke check against `http://127.0.0.1:3000/` raised `AssertionError` after the root returned HTTP 200; the check expected the literal `./src/app.js` in the HTML.
+- **Command:** `python3 - <<'PY'` preview smoke check (GET `/`, assert the script path, then fetch app module and POST `/api/session`). No session grant contents or secrets were logged.
+- **Cause:** Confirmed: Bun rewrites the imported HTML script to a hashed `/chunk-*.js` URL, so the source path is not present literally in the response.
+- **Resolution:** Extract the script URL from the served HTML instead of assuming a source path.
+- **Retest:** `/` and the rewritten bundle both returned HTTP 200; `POST /api/session` returned HTTP 200 JSON. No grant contents were printed.
+
+### 2026-12-10 — live preview bundle check did not find the in-session guard
+
+- **Symptom:** A Python smoke check followed the served `/chunk-b3rxzh3m.js` URL and raised `AssertionError: served app bundle includes the startup guard`; root and bundle HTTP statuses had returned 200.
+- **Command:** `python3 - <<'PY'` fetched `/`, extracted the script URL, fetched that bundle, and asserted it contained `createSingleFlight` before posting `/api/session`.
+- **Cause:** Confirmed: the managed preview is a production process started before these source edits and serves its startup-cached compiled JavaScript; its healthy bundle does not contain the new guard.
+- **Resolution:** Per startup guidance, left the healthy shared preview running. Verified the edited source with a fresh standalone Bun browser build rather than restarting the shared process.
+- **Retest:** Fresh `bun build ./src/app.js --target browser --outdir /tmp/gemma-avatar-app-build` passed; its output contains the guard and requesting-microphone UI. The live preview root, cached bundle, and `/api/session` each returned HTTP 200. The live preview's already-loaded UI is intentionally not claimed to include this edit.
