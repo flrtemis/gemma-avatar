@@ -250,3 +250,46 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Cause:** Confirmed: the managed preview is a production process started before these source edits and serves its startup-cached compiled JavaScript; its healthy bundle does not contain the new guard.
 - **Resolution:** Per startup guidance, left the healthy shared preview running. Verified the edited source with a fresh standalone Bun browser build rather than restarting the shared process.
 - **Retest:** Fresh `bun build ./src/app.js --target browser --outdir /tmp/gemma-avatar-app-build` passed; its output contains the guard and requesting-microphone UI. The live preview root, cached bundle, and `/api/session` each returned HTTP 200. The live preview's already-loaded UI is intentionally not claimed to include this edit.
+### 2026-12-10 — sandbox `node_modules` lacked `jsdom` (test suite)
+
+- **Symptom:** Five UI test files (`test-dom`, `test-gestures`, `test-capture-ui`, `test-lip-profile-ui`, and the new `test-transcript-panel`) failed with `ERR_MODULE_NOT_FOUND: Cannot find package 'jsdom'` under `node`.
+- **Cause:** Confirmed. The launcher only runs `bun install --frozen-lockfile` when `three`/`@met4citizen/talkinghead` are missing; this workspace's tracked `node_modules` predates the declared `jsdom` devDependency, so the install was skipped and `jsdom` was never present.
+- **Resolution:** Ran `bun install --frozen-lockfile` manually (installed `jsdom@26.1.0` + 39 packages, lockfile unchanged). Following the repository's existing convention of tracking `node_modules` (1744 files already tracked), the new packages are added to the commit; incidental bun-rewrites of the tracked `typescript` bin shims were restored to their committed state to keep the feature diff focused.
+- **Verification:** Full suite then passed **29/29** (27 `.mjs` + 2 `.py`).
+
+### 2026-12-10 — WebSocket uploads died at ~12 MB with close 1009
+
+- **Symptom:** A browser-path upload probe (`ws://127.0.0.1:3000/rt`) of 25 MiB raw file (33.3 MB frame) timed out; the connection closed with code `1009 "Received too big message"`.
+- **Cause:** Confirmed by bisection (11.5 MiB raw survives, 12 MiB dies → 16 MiB = `1024*1024*16` exactly) and `bun-types` docs: Bun's WebSocket `maxPayloadLength` defaults to 16 MiB. It was a default, not an external constraint.
+- **Resolution:** Set `maxPayloadLength: 128 * 1024 * 1024` on both Bun WebSocket servers (frontend `/rt` bridge in `index.ts`, demo backend in `demo/mock-s2s.js`) to match the HTTP body ceiling; browser-side per-kind caps (`UPLOAD_LIMITS` in `src/app.js`: text 1 MB, image 25 MB, video 64 MB) keep honest clients far below it.
+- **Verification:** `demo/tests/test-upload-limits.mjs` sends the formerly-fatal 33.3 MB frame through the full bridge path and requires a `session.updated` round-trip: passed (318 ms round-trip). HTTP path benchmarks before the change: 1/8/25/64 MB raw → 200 (0.01/0.03/0.15/0.43 s).
+
+### 2026-12-10 — HTTP upload benchmark hit a broken pipe at 128 MB
+
+- **Symptom:** A 128 MB raw (170.7 MB JSON) `POST /api/analyze-file` benchmark ended with `URLError [Errno 32] Broken pipe` while smaller sizes returned 200.
+- **Cause:** Confirmed: Bun's `maxRequestBodySize` default is 128 MiB. The server responds `HTTP/1.1 413` at header time; the Python client died writing the body before reading it. A handler-level `Content-Length` pre-check added in this session was proven dead code (Bun rejects before the handler runs) and was removed.
+- **Resolution:** Made the ceiling explicit with `maxRequestBodySize: 128 * 1024 * 1024` on `Bun.serve` plus a comment pointing at the browser caps; kept Bun's built-in 413 as the single source of truth.
+- **Verification:** Raw-socket test with an oversized declared `Content-Length` receives a clean `HTTP/1.1 413` (not a reset); in-limit analyze-file still returns 200 (`test-upload-limits.mjs`, 4/4).
+
+### 2026-12-10 — new transcript tests: locale time format + test-side assertion bugs
+
+- **Symptom:** `test-transcript-history` failed one check (`[04:49 AM]` vs `/\d{2}:\d{2}/`); `test-transcript-panel` failed "reopen works after close".
+- **Cause:** (1) `toLocaleTimeString` defaulted to a 12-hour locale in this environment; (2) panel test asserted the empty state on reopen although a `copy me` entry had legitimately been recorded — a test bug, not an app bug.
+- **Resolution:** Pinned `hour12: false` at both formatting call sites in `src/transcript-history.js`; corrected the reopen assertion to require the recorded entry to survive close/reopen.
+- **Verification:** `test-transcript-history` 34/34, `test-transcript-panel` 26/26.
+
+### 2026-12-10 — `test-router-live` needs an isolated second instance
+
+- **Symptom:** Running the suite without extra setup fails with `ECONNREFUSED 127.0.0.1:3001`.
+- **Cause:** By design: the test targets an isolated router with `BACKEND_ROUTER_KEY=router-test-only` on port `3001` (documented in the test header), not the shared preview.
+- **Resolution:** Started `NODE_ENV=production PORT=3001 BACKEND_ROUTER_KEY=router-test-only SESSION_PROXY_URL= UPSTREAM_WS= bun index.ts` alongside the shared preview for the run.
+- **Verification:** Test passed with the instance up; suite recorded 29/29.
+
+## Verified baseline — 2026-12-10 (conversation-history + upload-limits session)
+
+- Full test suite: **29 passed, 0 failed** — 27 `.mjs` (node) + 2 `.py` (python3), including live `test-e2e-tunnel` 55/55, `test-e2e-protocol` 12/12, `test-gate` 35/35, `test-dom` 10/10, and the new `test-transcript-history` 34, `test-transcript-panel` 26, `test-upload-guard` 9, `test-upload-limits` 4 (live).
+- `test-router-live` passes only with the isolated port-3001 instance described above.
+- `bun --check index.ts` still reports the same 10 known TypeScript diagnostics (unchanged from the prior baseline; none introduced by this session's edits).
+- Server-side WebSocket message cap is now 128 MiB on both the frontend bridge and the demo backend (was Bun's 16 MiB default — measured 1009 failures at 12 MiB raw before the change).
+- Browser upload caps: text 1 MB, image 25 MB, video 64 MB (`UPLOAD_LIMITS` in `src/app.js`), enforced before any bytes are read; HTTP body ceiling 128 MiB (explicit `maxRequestBodySize`).
+- Conversation history is local-only: session scrollback always on, localStorage persistence strictly opt-in via the panel checkbox, bounded at 200 entries / 1500 chars per entry / 120k chars total; `Clear` erases memory and storage.

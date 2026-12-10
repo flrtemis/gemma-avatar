@@ -32,6 +32,7 @@
             </svg>
           </button>
           <button id="gesture-btn" class="icon-btn" aria-label="Avatar gestures" aria-controls="gesture-panel" aria-expanded="false" title="Try avatar gestures">🖐</button>
+          <button id="transcript-btn" class="icon-btn" aria-label="Conversation history" aria-controls="transcript-panel" aria-expanded="false" title="Conversation history">💬</button>
           <button id="shot-btn" class="icon-btn" aria-label="Send screenshot" title="Send a screenshot to the agent log">📸</button>
           <button id="settings-btn" class="icon-btn" aria-label="Settings" title="Settings">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -51,6 +52,23 @@
           <button id="hierarchy-close" aria-label="Close">✕</button>
         </div>
         <div id="hierarchy-list"></div>
+      </div>
+
+      <!-- Scrollable conversation history: local only, opt-in, capped. -->
+      <div id="transcript-panel" hidden role="region" aria-label="Conversation history">
+        <div id="transcript-header">
+          <span>Conversation history</span>
+          <div class="transcript-actions">
+            <button id="transcript-copy" type="button" title="Copy history as text">Copy</button>
+            <button id="transcript-clear" type="button" title="Erase local history">Clear</button>
+            <button id="transcript-close" aria-label="Close history">✕</button>
+          </div>
+        </div>
+        <div id="transcript-list" aria-live="polite"></div>
+        <div id="transcript-footnote">
+          <label class="check-row"><input type="checkbox" id="transcript-persist" /> Keep across reloads (this browser only)</label>
+          <span>Stored in this browser only · never sent anywhere</span>
+        </div>
       </div>
 
       <section id="gesture-panel" hidden aria-label="Gesture studio">

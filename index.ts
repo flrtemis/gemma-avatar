@@ -243,6 +243,12 @@ function staticFile(dir: string, name: string): Response {
 const server = Bun.serve({
   hostname: "0.0.0.0",
   port: PORT,
+  // Hard ceiling on any request body (this is Bun's default, made explicit):
+  // an oversized upload is rejected with a clean 413 at header time instead
+  // of being buffered. The browser applies tighter per-kind caps before it
+  // ever sends (UPLOAD_LIMITS in src/app.js), so honest clients never touch
+  // this line; it is the backstop for everything else.
+  maxRequestBodySize: 128 * 1024 * 1024,
   routes: {
     "/": index,
 
@@ -329,6 +335,9 @@ const server = Bun.serve({
         logReq("analyze-file", req);
         if (backendRouter.available()) return Response.json({ error: "Start a session to send files to the selected backend." }, { status: 409 });
         if (!UPSTREAM) return Response.json({ error: "Not configured." }, { status: 404 });
+        // Oversized bodies never reach this line: Bun checks the declared
+        // Content-Length against maxRequestBodySize (set on this Bun.serve
+        // config) and answers 413 at header time — verified by test-upload-limits.
         return await proxy("/analyze-file", req, {
           method: "POST",
           body: await req.text().catch(() => "{}"),
@@ -517,6 +526,13 @@ const server = Bun.serve({
   },
 
   websocket: {
+    // Bun's default WebSocket message cap is 16 MiB — browsers pushing a
+    // large file upload (base64 inflates 4/3) got closed with 1009 "Received
+    // too big message" around 12 MB raw. Lift it to match the HTTP body cap
+    // (128 MiB, Bun's default maxRequestBodySize) so every path into this
+    // server accepts the same bounded sizes; the browser enforces tighter
+    // per-kind caps before it ever sends (see UPLOAD_LIMITS in src/app.js).
+    maxPayloadLength: 128 * 1024 * 1024,
     open: (ws) => {
       // Dial the upstream s2s backend and bridge frames both ways.
       const state = (ws as unknown as { data: { up?: WebSocket; pending?: (string | ArrayBuffer | Uint8Array)[] } }).data;
