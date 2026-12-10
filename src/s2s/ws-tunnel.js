@@ -26,7 +26,14 @@ function trace(tag, data) {
 export class HttpTunnelSocket {
   /** @param {string} url Base tunnel URL (http/https), e.g. "/api/rt". */
   constructor(url) {
-    this._sid = "s" + Math.random().toString(36).slice(2, 8);
+    // Tunnel paths are bearer capabilities: anyone who guesses an active ID
+    // can read or inject its conversation traffic. Use the full CSPRNG output,
+    // not Math.random() or a short identifier (which also risks collisions at
+    // scale). The server accepts alphanumeric suffixes, so lowercase hex keeps
+    // the existing URL shape unchanged.
+    const random = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    this._sid = "s" + id;
     const base =
       (typeof globalThis.location !== "undefined" && globalThis.location.href) ||
       "http://localhost/";
