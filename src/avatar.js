@@ -19,23 +19,12 @@ import { readBodyState } from "./body-feedback.js";
 import { TalkingHead } from "@met4citizen/talkinghead";
 import { AVATAR_GESTURES, performGesture } from "./gestures.js";
 export { AVATAR_GESTURES } from "./gestures.js";
+import { AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar-control-config.js";
+export { AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar-control-config.js";
 import { HeadAudio } from "./vendor/headaudio.min.mjs";
 
 const HEADAUDIO_WORKLET_URL = "/vendor/headworklet.min.mjs";
 const HEADAUDIO_MODEL_URL = "/vendor/model-en-mixed.bin";
-
-export const AVATAR_MOODS = [
-  "neutral",
-  "happy",
-  "angry",
-  "sad",
-  "fear",
-  "disgust",
-  "love",
-  "sleep",
-];
-
-
 
 export class AvatarStage {
   /** @param {HTMLElement} container */
@@ -49,6 +38,8 @@ export class AvatarStage {
     this._demoLips = null;
     this._captureLipSource = null;
     this._lastSpeechEnded = 0;
+    this.lastGazeRequest = null;
+    this.idleStyle = "attentive";
   }
 
   /**
@@ -222,7 +213,13 @@ export class AvatarStage {
     return result;
   }
 
-  getBodyState() { return readBodyState(this.head, this.lastGestureRequest); }
+  getBodyState() {
+    return {
+      ...readBodyState(this.head, this.lastGestureRequest),
+      gaze: { lastAcceptedRequest: this.lastGazeRequest },
+      idleStyle: this.idleStyle,
+    };
+  }
 
   /**
    * Execute an avatar-control tool called by the model.
@@ -234,6 +231,36 @@ export class AvatarStage {
     if (name === "get_avatar_state") return JSON.stringify(this.getBodyState());
     const head = this.head;
     if (!head) return null;
+    if (name === "set_idle_style") {
+      const style = typeof args.style === "string" ? args.style : "";
+      const settings = AVATAR_IDLE_STYLES[style];
+      if (!settings) return `Unknown idle style: ${style}`;
+      head.opt.avatarIdleEyeContact = settings.eyeContact;
+      head.opt.avatarIdleHeadMove = settings.headMove;
+      this.idleStyle = style;
+      return `Idle motion set to ${style}.`;
+    }
+    if (name === "look_at") {
+      const target = typeof args.target === "string" ? args.target : "";
+      const duration = args.duration ?? 1.5;
+      if (!AVATAR_GAZE_TARGETS.includes(target)) return `Unknown gaze target: ${target}`;
+      if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0.5 || duration > 6) {
+        return "Gaze duration must be between 0.5 and 6 seconds.";
+      }
+      const milliseconds = Math.round(duration * 1000);
+      if (target === "camera") {
+        head.lookAtCamera(milliseconds);
+      } else if (target === "ahead") {
+        head.lookAhead(milliseconds);
+      } else {
+        const rect = (head.nodeAvatar ?? this._container).getBoundingClientRect();
+        const x = rect.left + rect.width * (target === "left" ? 0.18 : target === "right" ? 0.82 : 0.5);
+        const y = rect.top + rect.height * (target === "up" ? 0.2 : target === "down" ? 0.8 : 0.45);
+        head.lookAt(x, y, milliseconds);
+      }
+      this.lastGazeRequest = { target, duration, acceptedAt: new Date().toISOString() };
+      return `Looking ${target} · ${duration.toFixed(1)}s.`;
+    }
     if (name === "set_mood") {
       const mood = typeof args.mood === "string" ? args.mood : "";
       if (!AVATAR_MOODS.includes(mood)) return `Unknown mood: ${mood}`;
@@ -249,7 +276,7 @@ export class AvatarStage {
     }
     if (name === "make_facial_expression") {
       const emoji = typeof args.emoji === "string" ? args.emoji.trim() : "";
-      if (!emoji) return "No emoji given.";
+      if (!AVATAR_EXPRESSIONS.includes(emoji)) return `Unknown expression: ${emoji || "(empty)"}`;
       head.speakEmoji(emoji);
       return `Expressing ${emoji}.`;
     }

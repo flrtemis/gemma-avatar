@@ -6,7 +6,7 @@
  *   POST /analyze-file  -> standalone upload analysis (session-less paperclip)
  * Upload handling mirrors _file_to_supported_parts in local_s2s_launcher.py.
  */
-const PORT = 8765;
+const PORT = Number(process.env.PORT || 8765);
 
 // Keep in sync with text_exts in local_s2s_launcher.py
 const TEXT_EXTS = new Set([".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx",
@@ -20,10 +20,15 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 // .convo/outbox.jsonl is spoken as a follow-up response on live sessions.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const CONVO_DIR = process.env.CONVO_DIR || "/home/user/gemma-avatar/.convo";
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CONVO_DIR = path.resolve(PROJECT_ROOT, process.env.CONVO_DIR || ".convo");
 const INBOX = path.join(CONVO_DIR, "inbox.jsonl");
 const OUTBOX = path.join(CONVO_DIR, "outbox.jsonl");
+const RELAY_TOOL_NAMES = new Set([
+  "make_hand_gesture", "set_mood", "make_facial_expression", "look_at", "set_idle_style",
+]);
 fs.mkdirSync(CONVO_DIR, { recursive: true });
 
 function logInbox(entry) {
@@ -155,9 +160,25 @@ function streamReply(ws, state, reply) {
   }, 110);
 }
 
+/** Invoke one app-declared avatar tool from an authorized relay action. */
+function emitToolCall(conn, name, toolArgs) {
+  const responseId = `resp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const itemId = `item_${Date.now()}`;
+  const args = JSON.stringify(toolArgs);
+  const item = { id: itemId, type: "function_call", call_id: callId, name, arguments: args };
+  conn.send(JSON.stringify({ type: "response.created", response: { id: responseId, status: "in_progress", output: [] } }));
+  conn.send(JSON.stringify({ type: "response.output_item.added", response_id: responseId, output_index: 0, item: { ...item, arguments: "" } }));
+  conn.send(JSON.stringify({ type: "response.function_call_arguments.done", response_id: responseId, item_id: itemId,
+    output_index: 0, call_id: callId, name, arguments: args }));
+  conn.send(JSON.stringify({ type: "response.output_item.done", response_id: responseId, output_index: 0, item }));
+  conn.send(JSON.stringify({ type: "response.done", response: { id: responseId, status: "completed", output: [item] } }));
+}
+
 // ── Reply pump: one spoken response at a time per session ──────────────────
 // Sources: handler outbox replies ONLY — the avatar speaks the handler's
-// words or stays silent (zero-filler rule).
+// words or stays silent (zero-filler rule). Explicit avatar-control actions use
+// declared frontend tools without fabricating a spoken model response.
 const liveConns = new Set(); // { conn, state }
 
 function queueReply(state, text) {
@@ -193,7 +214,17 @@ setInterval(() => {
   for (const line of lines.slice(outboxServed)) {
     try {
       const obj = JSON.parse(line);
-      if (typeof obj.text === "string" && obj.text.trim()) {
+      const toolArgs = obj.toolArgs && typeof obj.toolArgs === "object" && !Array.isArray(obj.toolArgs)
+        ? obj.toolArgs : null;
+      if (RELAY_TOOL_NAMES.has(obj.toolName) && toolArgs) {
+        log(`agent tool -> avatar: ${obj.toolName} ${JSON.stringify(toolArgs).slice(0, 100)}`);
+        for (const e of liveConns) emitToolCall(e.conn, obj.toolName, toolArgs);
+      } else if (obj.action === "gesture" && typeof obj.gesture === "string") {
+        // Compatibility with older outbox entries created before toolName/toolArgs.
+        const args = { gesture: obj.gesture, duration: obj.duration ?? 2.5, mirror: obj.mirror ?? false };
+        log(`agent tool -> avatar: make_hand_gesture ${JSON.stringify(args)}`);
+        for (const e of liveConns) emitToolCall(e.conn, "make_hand_gesture", args);
+      } else if (typeof obj.text === "string" && obj.text.trim()) {
         log(`agent reply -> speaking: ${obj.text.slice(0, 70)}…`);
         for (const e of liveConns) {
           queueReply(e.state, obj.text);

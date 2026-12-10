@@ -22,15 +22,27 @@
 
 import index from "./index.html";
 import { BackendRouter } from "./src/backend-router.js";
+import { AVATAR_GESTURES } from "./src/gestures.js";
+import { AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./src/avatar-control-config.js";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // ── Conversation relay (llm-bridge "Common Ground" methods) ─────────────────
 // observe: GET /api/convo-state — revision, recent events, session presence.
 // act:     POST /api/convo-action — validated, revisioned agent actions.
 // Auth mirrors runtime-key.txt: the key lives in .convo/key.txt.
-const CONVO = ".convo";
-const INBOX = `${CONVO}/inbox.jsonl`;
-const OUTBOX = `${CONVO}/outbox.jsonl`;
+// Resolve from the app, not process.cwd(), so a relaunch from another directory
+// still shares the same relay state and key with demo/convoctl.py.
+const PROJECT_ROOT = dirname(fileURLToPath(import.meta.url));
+const CONVO = resolve(PROJECT_ROOT, Bun.env.CONVO_DIR?.trim() || ".convo");
+const INBOX = resolve(CONVO, "inbox.jsonl");
+const OUTBOX = resolve(CONVO, "outbox.jsonl");
+const CONVO_GESTURES = new Set(AVATAR_GESTURES);
+const CONVO_MOODS = new Set(AVATAR_MOODS);
+const CONVO_EXPRESSIONS = new Set(AVATAR_EXPRESSIONS);
+const CONVO_GAZE_TARGETS = new Set(AVATAR_GAZE_TARGETS);
+const CONVO_IDLE_STYLES = new Set(Object.keys(AVATAR_IDLE_STYLES));
 
 function convoKey(): string {
   try {
@@ -373,19 +385,61 @@ const server = Bun.serve({
           return Response.json({ error: "key required" }, { status: 403 });
         }
         try {
-          const body = await req.json();
-          const action = String(body?.action ?? "");
+          const body = await req.json() as Record<string, unknown>;
+          const action = String(body.action ?? "");
           const actor = String(body?.actor ?? "assistant").slice(0, 64);
-          if (action !== "say") return Response.json({ error: "unknown action" }, { status: 400 });
-          const text = String(body?.text ?? "");
-          if (!text.trim() || text.length > 4000) return Response.json({ error: "invalid text" }, { status: 400 });
+          let entry: Record<string, unknown>;
+          let summary: string;
+          if (action === "say") {
+            const text = String(body?.text ?? "");
+            if (!text.trim() || text.length > 4000) return Response.json({ error: "invalid text" }, { status: 400 });
+            entry = { text };
+            summary = text.slice(0, 70);
+          } else if (action === "gesture") {
+            const gesture = String(body?.gesture ?? "");
+            const duration = body?.duration ?? 2.5;
+            const mirror = body?.mirror ?? false;
+            if (!CONVO_GESTURES.has(gesture)) return Response.json({ error: "invalid gesture" }, { status: 400 });
+            if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 1 || duration > 6) {
+              return Response.json({ error: "duration must be 1–6 seconds" }, { status: 400 });
+            }
+            if (typeof mirror !== "boolean") return Response.json({ error: "mirror must be boolean" }, { status: 400 });
+            entry = { gesture, duration, mirror, toolName: "make_hand_gesture", toolArgs: { gesture, duration, mirror } };
+            summary = `${gesture} · ${duration}s${mirror ? " · mirrored" : ""}`;
+          } else if (action === "mood") {
+            const mood = String(body?.mood ?? "");
+            if (!CONVO_MOODS.has(mood)) return Response.json({ error: "invalid mood" }, { status: 400 });
+            entry = { mood, toolName: "set_mood", toolArgs: { mood } };
+            summary = `mood ${mood}`;
+          } else if (action === "expression") {
+            const emoji = String(body?.emoji ?? "").trim();
+            if (!CONVO_EXPRESSIONS.has(emoji)) return Response.json({ error: "invalid expression" }, { status: 400 });
+            entry = { emoji, toolName: "make_facial_expression", toolArgs: { emoji } };
+            summary = `expression ${emoji}`;
+          } else if (action === "gaze") {
+            const target = String(body?.target ?? "");
+            const duration = body?.duration ?? 1.5;
+            if (!CONVO_GAZE_TARGETS.has(target)) return Response.json({ error: "invalid gaze target" }, { status: 400 });
+            if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0.5 || duration > 6) {
+              return Response.json({ error: "gaze duration must be 0.5–6 seconds" }, { status: 400 });
+            }
+            entry = { target, duration, toolName: "look_at", toolArgs: { target, duration } };
+            summary = `gaze ${target} · ${duration}s`;
+          } else if (action === "idle") {
+            const style = String(body?.style ?? "");
+            if (!CONVO_IDLE_STYLES.has(style)) return Response.json({ error: "invalid idle style" }, { status: 400 });
+            entry = { style, toolName: "set_idle_style", toolArgs: { style } };
+            summary = `idle ${style}`;
+          } else {
+            return Response.json({ error: "unknown action" }, { status: 400 });
+          }
           const rev = convoRev();
           if (body?.expectedRevision != null && body.expectedRevision !== rev) {
             return Response.json({ error: "revision conflict", revision: rev }, { status: 409 });
           }
           writeFileSync(`${CONVO}/state.json`, JSON.stringify({ rev: rev + 1 }));
-          appendFileSync(OUTBOX, JSON.stringify({ ts: new Date().toISOString(), rev: rev + 1, actor, text }) + "\n");
-          console.log(`[convo] rev ${rev + 1} say <- ${actor}: ${text.slice(0, 70)}…`);
+          appendFileSync(OUTBOX, JSON.stringify({ ts: new Date().toISOString(), rev: rev + 1, actor, action, ...entry }) + "\n");
+          console.log(`[convo] rev ${rev + 1} ${action} <- ${actor}: ${summary}`);
           return Response.json({ ok: true, revision: rev + 1 });
         } catch (e) {
           return Response.json({ error: String(e) }, { status: 400 });

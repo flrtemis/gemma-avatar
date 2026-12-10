@@ -10,8 +10,8 @@ const head = {
   playGesture: (...args) => calls.push(['play', ...args]),
   setView: view => calls.push(['view', view]),
 };
-assert.equal(GESTURE_CATALOG.length, 13);
-assert.equal(new Set(AVATAR_GESTURES).size, 13);
+assert.equal(GESTURE_CATALOG.length, 14);
+assert.equal(new Set(AVATAR_GESTURES).size, 14);
 for (const g of GESTURE_CATALOG.filter(g => g.kind !== 'authored')) {
   assert.ok(engine.includes(`'${g.action}':`), `${g.action} is provided by installed engine`);
   (g.kind === 'hand' ? head.gestureTemplates : head.animEmojis)[g.action] = {};
@@ -37,7 +37,7 @@ assert.equal(root.hidden, true);
 toggle.click();
 assert.equal(root.hidden, false);
 assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-assert.equal(root.querySelectorAll('[data-gesture]').length, 13);
+assert.equal(root.querySelectorAll('[data-gesture]').length, 14);
 root.querySelector('[data-gesture="namaste"]').click();
 assert.equal(played.id, 'namaste');
 assert.equal(played.options.duration, 2.5);

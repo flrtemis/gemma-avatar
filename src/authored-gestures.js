@@ -3,6 +3,7 @@ export const AUTHORED_GESTURES = [
   { id: 'wave', label: 'Wave hello', description: 'Raised open hand with alternating wrist rotations.', kind: 'authored', action: 'app_wave', mirrored: true },
   { id: 'appreciate', label: 'Appreciative bow', description: 'A small head-and-upper-body bow, then return to rest.', kind: 'authored', action: 'app_appreciate', mirrored: false },
   { id: 'presentbeats', label: 'Present · two beats', description: 'Two restrained open-hand emphasis beats, then release.', kind: 'authored', action: 'app_presentbeats', mirrored: true },
+  { id: 'curious', label: 'Curious tilt', description: 'A gentle mirrored head-and-shoulder tilt with a brief upward eye glance, then settle.', kind: 'authored', action: 'app_curious', mirrored: true },
 ];
 function stablePose(pose) {
   return Object.fromEntries(Object.entries(pose).map(([bone, axes]) => [bone,
@@ -38,6 +39,19 @@ export function installAuthoredGesture(head, id, mirror = false, duration = 2.5)
       vs: {
         gesture: [...names.map(name => [name, null, mirror, 160]), null],
         function: [...names.map(() => null), releaseTask],
+      },
+    };
+  } else if (id === 'curious') {
+    const direction = mirror ? -1 : 1;
+    head.animEmojis[entry.action] = {
+      dt: [320, 480, 1050, 480, 320],
+      vs: {
+        headMove: [0, 0, 0, 0, 0],
+        headRotateZ: [0, 0.12 * direction, 0.18 * direction, 0.08 * direction, 0],
+        headRotateX: [0, 0.02, 0.02, 0, 0],
+        bodyRotateZ: [0, 0.01 * direction, 0.025 * direction, 0.01 * direction, 0],
+        eyesLookUp: [0, 0.08, 0.16, 0.08, 0],
+        function: [null, null, null, null, releaseTask],
       },
     };
   } else {

@@ -211,6 +211,82 @@ check("direct-mode tunnel: silent relay ack flows without any session POST",
       body: JSON.stringify({ action: "say", text: "stale write", expectedRevision: stJson.revision }),
     });
     check("convo-action rejects stale expectedRevision with 409", stale.status === 409);
+
+    const invalidGesture = await fetch(`${BASE}/api/convo-action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Convo-Key": key },
+      body: JSON.stringify({ action: "gesture", gesture: "teleport" }),
+    });
+    check("convo-action rejects gestures outside the avatar catalog", invalidGesture.status === 400);
+
+    const actionSocket = new HttpTunnelSocket(`${BASE}/api/rt`);
+    const actionEvents = [];
+    actionSocket.addEventListener("message", (event) => actionEvents.push(JSON.parse(event.data)));
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("gesture tunnel open timeout")), 8000);
+      actionSocket.addEventListener("open", () => { clearTimeout(timer); resolve(); });
+      actionSocket.addEventListener("error", (event) => { clearTimeout(timer); reject(event.error ?? new Error("gesture tunnel error")); });
+    });
+    actionSocket.send(JSON.stringify({ type: "session.update", session: { type: "realtime", tools: [] } }));
+    let revision = okJson.revision;
+    const submitToolAction = async ({ label, action, payload, toolName, expectedArgs }) => {
+      const priorCalls = actionEvents.filter((event) => event.type === "response.function_call_arguments.done").length;
+      const response = await fetch(`${BASE}/api/convo-action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Convo-Key": key },
+        body: JSON.stringify({ action, ...payload, expectedRevision: revision }),
+      });
+      const json = await response.json();
+      check(`${label}: validated + revisioned`, response.status === 200 && json.revision === revision + 1, JSON.stringify(json));
+      if (response.status !== 200) return;
+      revision = json.revision;
+
+      const deadline = Date.now() + 10000;
+      let call;
+      while (Date.now() < deadline) {
+        const calls = actionEvents.filter((event) => event.type === "response.function_call_arguments.done").slice(priorCalls);
+        call = calls.find((event) => event.name === toolName);
+        const done = call && actionEvents.some((event) => event.type === "response.done" && event.response?.id === call.response_id);
+        if (done) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      let callArgs = {};
+      try { callArgs = JSON.parse(call?.arguments ?? "{}"); } catch { /* reported below */ }
+      const argsMatch = Object.entries(expectedArgs).every(([key, value]) => callArgs[key] === value);
+      check(`${label}: relayed as ${toolName} through the live tunnel`, call?.name === toolName && argsMatch,
+        JSON.stringify(call ?? null));
+      check(`${label}: visual-only, no fabricated speech`,
+        !actionEvents.some((event) => event.response_id === call?.response_id &&
+          (event.type === "response.audio_transcript.delta" || event.type === "response.output_audio.delta")));
+    };
+
+    await submitToolAction({ label: "gesture wave", action: "gesture", payload: { gesture: "wave", duration: 2.5, mirror: false },
+      toolName: "make_hand_gesture", expectedArgs: { gesture: "wave", duration: 2.5 } });
+    await submitToolAction({ label: "new curious pose", action: "gesture", payload: { gesture: "curious", duration: 2.5, mirror: true },
+      toolName: "make_hand_gesture", expectedArgs: { gesture: "curious", duration: 2.5, mirror: true } });
+    await submitToolAction({ label: "mood", action: "mood", payload: { mood: "happy" },
+      toolName: "set_mood", expectedArgs: { mood: "happy" } });
+    await submitToolAction({ label: "facial expression", action: "expression", payload: { emoji: "😊" },
+      toolName: "make_facial_expression", expectedArgs: { emoji: "😊" } });
+    await submitToolAction({ label: "gaze", action: "gaze", payload: { target: "left", duration: 1.5 },
+      toolName: "look_at", expectedArgs: { target: "left", duration: 1.5 } });
+    await submitToolAction({ label: "idle motion", action: "idle", payload: { style: "subtle" },
+      toolName: "set_idle_style", expectedArgs: { style: "subtle" } });
+
+    const invalidExpression = await fetch(`${BASE}/api/convo-action`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Convo-Key": key },
+      body: JSON.stringify({ action: "expression", emoji: "🚀" }),
+    });
+    check("relay rejects facial expressions outside its safe catalog", invalidExpression.status === 400);
+
+    // Restore the preview's baseline settings after exercising the controls.
+    await submitToolAction({ label: "mood reset", action: "mood", payload: { mood: "neutral" },
+      toolName: "set_mood", expectedArgs: { mood: "neutral" } });
+    await submitToolAction({ label: "gaze reset", action: "gaze", payload: { target: "camera", duration: 1.5 },
+      toolName: "look_at", expectedArgs: { target: "camera", duration: 1.5 } });
+    await submitToolAction({ label: "idle reset", action: "idle", payload: { style: "attentive" },
+      toolName: "set_idle_style", expectedArgs: { style: "attentive" } });
+    actionSocket.close();
   }
 }
 

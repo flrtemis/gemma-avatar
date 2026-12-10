@@ -5,10 +5,12 @@
   "private": true,
   "scripts": {
     "dev": "bun --hot ./index.ts",
-    "start": "bun ./index.ts"
+    "start": "bun ./index.ts",
+    "preview:arena": "bash demo/start-shared-preview.sh"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "jsdom": "^26.1.0"
   },
   "peerDependencies": {
     "typescript": "^5"

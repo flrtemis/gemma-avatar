@@ -26,7 +26,7 @@ for (const g of AUTHORED_GESTURES) {
     // No immediate cleanup during compilation; execute the queued release task.
     const task = animation.vs.function.find(x => typeof x === 'function');
     assert.equal(typeof task, 'function');
-    if (g.id !== 'appreciate') {
+    if (g.id === 'wave' || g.id === 'presentbeats') {
       const steps = animation.vs.gesture.filter(Array.isArray);
       assert.ok(steps.length >= 5);
       assert.ok(steps.every(step => step[1] === null && step[2] === true));
@@ -36,6 +36,12 @@ for (const g of AUTHORED_GESTURES) {
       }
       for (const step of steps) head.playGesture(...step);
       assert.equal(head.gestureTimeout, undefined, 'Child poses do not create delayed timers');
+    } else if (g.id === 'curious') {
+      const template = head.animEmojis[g.action].vs;
+      assert.ok(template.headRotateZ[2] < -0.17, 'Mirrored version tilts the head to the other side');
+      assert.ok(template.bodyRotateZ[2] < -0.02, 'Upper-body lean follows the mirrored head tilt');
+      assert.ok(template.eyesLookUp[2] > 0.1, 'Curious pose includes a brief upward eye glance');
+      assert.equal(animation.vs.gesture, undefined, 'Curious pose is a head/shoulder animation, not a hand gesture alias');
     }
     task();
     assert.equal(head.animQueue.length, 0, 'Final task releases gesture');
@@ -49,4 +55,7 @@ for (const g of AUTHORED_GESTURES) {
     assert.equal(head.animQueue.length, 1, 'Replacement does not stack authored sequences');
   }
 }
-console.log('3 authored gestures compiled through real engine: wrist motion, duration, mirroring, no mouth curves, release, replacement and stop passed');
+const leftTilt = makeHead();
+performGesture(leftTilt, 'curious', { duration: 2, mirror: false });
+assert.ok(leftTilt.animEmojis.app_curious.vs.headRotateZ[2] > 0.17, 'Unmirrored version tilts the opposite way');
+console.log('4 authored gestures compiled through real engine: wrist motion, curious head/shoulder lean, gaze accent, duration, mirroring, no mouth curves, release, replacement and stop passed');

@@ -19,8 +19,9 @@
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
 import { mountGestureControls } from "./gestures.js";
 import { TabAudioExperiment } from "./tab-audio-experiment.js";
+import { MicrophoneMuteControl } from "./microphone-mute.js";
 import { LipProfileStore } from "./lip-profile-store.js";
-import { AvatarStage, AVATAR_MOODS, AVATAR_GESTURES } from "./avatar.js";
+import { AvatarStage, AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GESTURES, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
 
 const VOICES = [
@@ -40,10 +41,11 @@ const DEFAULT_INSTRUCTIONS = [
   "You are a friendly voice assistant with a visible, human-like 3D avatar: the user",
   "sees you as a person on their screen. This is a spoken conversation: keep replies",
   "short, natural and warm, never list-like.",
-  "You can control your avatar body with tools: set_mood changes your overall emotional",
-  "state, make_hand_gesture plays a hand gesture, make_facial_expression makes a quick",
-  "facial expression from a single face emoji. Use them naturally and sparingly to",
-  "express yourself: smile when greeting, shrug when unsure, thumbs up when agreeing.",
+  "You can control your avatar with tools: set_mood changes its overall mood,",
+  "set_idle_style adjusts idle eye contact and head motion, look_at directs head and eyes,",
+  "make_hand_gesture plays a named pose/gesture, and make_facial_expression makes a brief",
+  "expression from a face emoji. Choose these naturally and sparingly to support what you say;",
+  "do not imply that an animation is a feeling or perception.",
   "Use get_avatar_state for current engine body feedback. A gesture request is not proof",
   "of visible movement. This tool does not supply visual or audio perception; never",
   "claim to see or hear a gesture from runtime status alone. Report limitations honestly when asked.",
@@ -62,7 +64,7 @@ const TOOL_DEFS = [
   {
     type: /** @type {"function"} */ ("function"),
     name: "get_avatar_state",
-    description: "Read actual avatar engine readiness, active gesture flags, last accepted request and framing. Not visual/audio perception; inactivity does not prove completion.",
+    description: "Read engine readiness, active gesture flags, last gaze/gesture requests, idle style and framing. This is runtime state, not visual/audio perception; inactivity does not prove completion.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -79,8 +81,33 @@ const TOOL_DEFS = [
   },
   {
     type: /** @type {"function"} */ ("function"),
+    name: "set_idle_style",
+    description: "Adjust the avatar's ongoing idle eye contact and head movement. Applies to subsequent idle animation cycles.",
+    parameters: {
+      type: "object",
+      properties: {
+        style: { type: "string", enum: Object.keys(AVATAR_IDLE_STYLES), description: "Idle movement preset." },
+      },
+      required: ["style"],
+    },
+  },
+  {
+    type: /** @type {"function"} */ ("function"),
+    name: "look_at",
+    description: "Direct the avatar's head and eyes toward a named target for a short time.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: { type: "string", enum: AVATAR_GAZE_TARGETS, description: "Look target relative to the avatar panel." },
+        duration: { type: "number", minimum: 0.5, maximum: 6, description: "Duration in seconds (default 1.5)." },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    type: /** @type {"function"} */ ("function"),
     name: "make_hand_gesture",
-    description: "Make a hand gesture with your avatar.",
+    description: "Make a named pose or gesture with your avatar.",
     parameters: {
       type: "object",
       properties: {
@@ -98,7 +125,7 @@ const TOOL_DEFS = [
     parameters: {
       type: "object",
       properties: {
-        emoji: { type: "string", description: "A single face emoji." },
+        emoji: { type: "string", enum: AVATAR_EXPRESSIONS, description: "A supported face emoji." },
       },
       required: ["emoji"],
     },
@@ -159,7 +186,7 @@ trace("boot", { href: location.href, origin: location.origin, ua: navigator.user
 const stage = new AvatarStage(stageNode);
 /** @type {S2sWsRealtimeClient | null} */
 let client = null;
-let muted = false;
+const microphoneMute = new MicrophoneMuteControl(muteBtn, () => client);
 let subtitleTimer = 0;
 /** @type {{ lb: boolean, allowDirect: boolean, demo?: boolean }} */
 let config = { lb: false, allowDirect: true, demo: false };
@@ -440,7 +467,14 @@ async function startSession() {
   c.addEventListener("status", (e) => {
     const status = /** @type {CustomEvent} */ (e).detail.status;
     onStatus(status);
-    if (status === "closed" || status === "error") tabAudioExperiment.stop();
+    if (status === "closed" || status === "error") {
+      tabAudioExperiment.stop();
+      microphoneMute.reset();
+      // A normal server-side close does not emit the separate `error` event.
+      // Tear down its mic tracks as well, but don't recurse when endSession()
+      // itself is the code that closed this client.
+      if (status === "closed" && client === c) void endSession(true);
+    }
   });
 
   c.addEventListener("queue", (e) => {
@@ -466,6 +500,7 @@ async function startSession() {
 
   c.addEventListener("toolcall", (e) => {
     const { name, arguments: args, callId } = /** @type {CustomEvent} */ (e).detail;
+    trace("avatar-toolcall", { name, callId });
     runTool(name, args, callId);
   });
 
@@ -501,6 +536,7 @@ async function startSession() {
 async function endSession(silent = false) {
   const c = client;
   client = null;
+  microphoneMute.reset();
   if (c) {
     for (const track of c.options.micStream?.getTracks() ?? []) track.stop();
     await c.close().catch(() => {});
@@ -555,12 +591,7 @@ mainBtn.addEventListener("click", () => {
   } else if (mainAction === "stop") void endSession();
 });
 
-muteBtn.addEventListener("click", () => {
-  muted = !muted;
-  client?.setMuted(muted);
-  muteBtn.classList.toggle("active", muted);
-  muteBtn.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
-});
+muteBtn.addEventListener("click", () => microphoneMute.toggle());
 
 attachBtn.addEventListener("click", () => {
   uploadInput.click();
