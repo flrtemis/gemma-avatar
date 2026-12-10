@@ -29,7 +29,13 @@ const dom = new JSDOM(fs.readFileSync(new URL('../../index.html', import.meta.ur
 const root = dom.window.document.querySelector('#gesture-panel');
 const toggle = dom.window.document.querySelector('#gesture-btn');
 let played;
-const stage = { head, playGesture: (id, options) => { played = { id, options }; return performGesture(head, id, options); } };
+const toolCalls = [];
+const stage = {
+  head,
+  playGesture: (id, options) => { played = { id, options }; return performGesture(head, id, options); },
+  runTool: (name, args) => { toolCalls.push({ name, args }); return `${name} applied`; },
+  getBodyState: () => ({ rigReady: true }),
+};
 const before = calls.length;
 mountGestureControls({ root, toggle, stage });
 assert.equal(calls.length, before, 'Mounting never starts gestures');
@@ -38,6 +44,7 @@ toggle.click();
 assert.equal(root.hidden, false);
 assert.equal(toggle.getAttribute('aria-expanded'), 'true');
 assert.equal(root.querySelectorAll('[data-gesture]').length, 14);
+assert.equal(toolCalls.length, 0, 'Mounting presence controls never changes the avatar');
 root.querySelector('[data-gesture="namaste"]').click();
 assert.equal(played.id, 'namaste');
 assert.equal(played.options.duration, 2.5);
@@ -49,6 +56,21 @@ assert.deepEqual(calls.at(-1), ['stop', 250]);
 const view = root.querySelector('[data-gesture-view]');
 view.value = 'full'; view.dispatchEvent(new dom.window.Event('change'));
 assert.deepEqual(calls.at(-1), ['view', 'full']);
+root.querySelector('[data-presence-mood]').value = 'happy';
+root.querySelector('[data-presence-apply-mood]').click();
+root.querySelector('[data-presence-expression]').value = '🤔';
+root.querySelector('[data-presence-apply-expression]').click();
+root.querySelector('[data-presence-gaze]').value = 'left';
+root.querySelector('[data-presence-apply-gaze]').click();
+root.querySelector('[data-presence-idle]').value = 'subtle';
+root.querySelector('[data-presence-apply-idle]').click();
+assert.deepEqual(toolCalls, [
+  { name: 'set_mood', args: { mood: 'happy' } },
+  { name: 'make_facial_expression', args: { emoji: '🤔' } },
+  { name: 'look_at', args: { target: 'left', duration: 1.5 } },
+  { name: 'set_idle_style', args: { style: 'subtle' } },
+]);
+assert.equal(root.querySelector('[data-gesture-status]').textContent, 'set_idle_style applied');
 root.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
 assert.equal(root.hidden, true);
 assert.equal(toggle.getAttribute('aria-expanded'), 'false');

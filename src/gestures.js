@@ -55,6 +55,21 @@ export function mountGestureControls({ root, toggle, stage, report = () => {} })
   root.querySelector('[data-gesture-stop]').addEventListener('click', () => {
     stage.head?.stopGesture(250); status.textContent = 'Gesture stopped.';
   });
+  const bindPresenceControl = (buttonSelector, selectSelector, toolName, getArgs) => {
+    root.querySelector(buttonSelector).addEventListener('click', () => {
+      try {
+        const result = stage.runTool(toolName, getArgs(root.querySelector(selectSelector).value));
+        status.textContent = result ?? 'Avatar controls are not ready yet.';
+        report('avatar-presence-preview', { control: toolName });
+      } catch (error) {
+        status.textContent = error?.message ?? String(error);
+      }
+    });
+  };
+  bindPresenceControl('[data-presence-apply-mood]', '[data-presence-mood]', 'set_mood', mood => ({ mood }));
+  bindPresenceControl('[data-presence-apply-expression]', '[data-presence-expression]', 'make_facial_expression', emoji => ({ emoji }));
+  bindPresenceControl('[data-presence-apply-gaze]', '[data-presence-gaze]', 'look_at', target => ({ target, duration: 1.5 }));
+  bindPresenceControl('[data-presence-apply-idle]', '[data-presence-idle]', 'set_idle_style', style => ({ style }));
   root.querySelector('[data-gesture-view]').addEventListener('change', e => {
     if (!stage.head?.armature) { status.textContent = 'Wait for the avatar to finish loading'; return; }
     stage.head.setView(e.target.value);

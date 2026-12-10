@@ -92,3 +92,30 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Cause:** The test searched for the wrong literal string; the logger itself worked.
 - **Resolution:** Verify the concrete entry by its `ConnectionRefusedError` detail and the formatted heading.
 - **Verification:** The expected CLI failure entry is present above; the successful `convoctl observe` path had already passed from `/tmp`.
+
+### 2026-12-10T03:40:00+00:00 — `convoctl` failure (invalid action JSON)
+
+- **Symptom:** action must be valid JSON (Expecting value)
+- **Privacy:** Request payload and relay key intentionally omitted.
+- **Resolution:** The CLI accepts `observe` or a JSON action, not a `--help` flag; switched to the documented `observe` command after checking usage examples.
+- **Verification:** `python3 demo/convoctl.py observe` succeeded against the running preview and showed revision 0 with no events.
+
+### 2026-12-10 — session-log edit context mismatch
+
+- **Symptom:** An `edit_file` attempt returned `Context not found` while trying to append the resolution for the invalid-action-JSON CLI entry.
+- **Cause:** The exact context requested was not present in the file as expected; no file content changed.
+- **Resolution:** Appended the resolution and verification directly at the end of the log, preserving the existing incident.
+
+### 2026-12-10 — UI verification environment gaps
+
+- **Symptom:** `node demo/tests/test-gestures.mjs` failed with `ERR_MODULE_NOT_FOUND` for `jsdom`; `curl -fsS http://127.0.0.1:3000/ -o /tmp/gemma-tests/prod.html` failed with curl exit 23 (`Failure writing output to destination`).
+- **Cause:** Confirmed: the workspace's `node_modules` lacks the declared `jsdom` test dependency, and the test output directory `/tmp/gemma-tests` did not exist. No app failure indicated.
+- **Resolution:** Restore locked JS dependencies and create the temporary test-output directory.
+- **Verification:** `bun install --frozen-lockfile` restored locked dependencies; Gesture Studio interaction tests, avatar-control tests, live-served DOM tests (10/10), and HTML validation (20/20) all passed.
+
+### 2026-12-10 — preview served pre-edit HTML after UI change
+
+- **Symptom:** After adding presence controls, the healthy preview on port 3000 still served the earlier Gesture Studio markup; a live HTML check did not find `data-presence-apply-mood`.
+- **Cause:** Bun's imported HTML is bundled when the server starts, so the running process retained its startup snapshot. This was stale preview output, not a build or route failure.
+- **Resolution:** Intentionally restarted the managed shared-preview process so it rebuilt the imported HTML; both preview and bridge came back on ports 3000 and 8765.
+- **Verification:** The live HTML now contains the new controls; `convoctl observe` remains successful and reports no active sessions.

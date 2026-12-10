@@ -61,6 +61,34 @@
         <div class="gesture-grid" data-gesture-list></div>
         <label>Framing <select data-gesture-view aria-label="Avatar framing"><option value="upper">Upper body</option><option value="full">Full body</option></select></label>
         <button type="button" data-gesture-stop>Stop gesture</button>
+        <details class="presence-controls">
+          <summary>Presence &amp; expression</summary>
+          <label>Appearance
+            <select data-presence-mood aria-label="Avatar mood appearance">
+              <option value="neutral">Neutral</option><option value="happy">Happy</option><option value="angry">Angry</option><option value="sad">Sad</option><option value="fear">Fearful</option><option value="disgust">Disgust</option><option value="love">Loving</option><option value="sleep">Sleepy</option>
+            </select>
+            <button type="button" data-presence-apply-mood>Apply</button>
+          </label>
+          <label>Brief expression
+            <select data-presence-expression aria-label="Avatar facial expression">
+              <option value="🙂">🙂 Gentle</option><option value="😊">😊 Smile</option><option value="😄">😄 Big smile</option><option value="😌">😌 Calm</option><option value="😍">😍 Heart-eyes</option><option value="🤔">🤔 Thinking</option><option value="😮">😮 Surprised</option><option value="😢">😢 Sad</option><option value="😠">😠 Frown</option><option value="😎">😎 Cool</option><option value="😴">😴 Sleepy</option>
+            </select>
+            <button type="button" data-presence-apply-expression>Show</button>
+          </label>
+          <label>Look
+            <select data-presence-gaze aria-label="Avatar gaze target">
+              <option value="camera">At you</option><option value="ahead">Ahead</option><option value="left">Left</option><option value="right">Right</option><option value="up">Up</option><option value="down">Down</option>
+            </select>
+            <button type="button" data-presence-apply-gaze>Look</button>
+          </label>
+          <label>Idle movement
+            <select data-presence-idle aria-label="Avatar idle movement">
+              <option value="attentive">Attentive</option><option value="subtle">Subtle</option><option value="lively">Lively</option><option value="still">Still</option>
+            </select>
+            <button type="button" data-presence-apply-idle>Set</button>
+          </label>
+          <small>These are visual animation controls; they do not change what the avatar knows or feels.</small>
+        </details>
         <details><summary>Body feedback · engine only</summary>
           <button type="button" data-body-inspect>Read current state</button>
           <pre data-body-state style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px">No snapshot requested. This is not camera or audio perception.</pre>
