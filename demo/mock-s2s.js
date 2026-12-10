@@ -362,6 +362,12 @@ Bun.serve({
     return Response.json({ ok: true, service: "demo-s2s", ws: "/v1/realtime", tunnel: "/v1/realtime-<sid>.json" }, { headers: CORS });
   },
   websocket: {
+    // Bun's default 16 MiB message cap closed large file uploads with 1009
+    // "Received too big message" (measured: 11.5 MiB raw survives, 12 MiB
+    // dies). Lift to the same 128 MiB ceiling as the frontend's HTTP body cap
+    // so the whole demo stack accepts one consistent bounded size; the
+    // browser applies tighter per-kind caps before sending.
+    maxPayloadLength: 128 * 1024 * 1024,
     open(ws) {
       ws.data = { items: [], appends: 0, busy: false, pendingReplies: [] };
       log("ws: client connected");

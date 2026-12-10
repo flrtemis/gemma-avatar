@@ -23,6 +23,7 @@ import { MicrophoneMuteControl } from "./microphone-mute.js";
 import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GESTURES, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
+import { TranscriptHistory, mountTranscriptPanel } from "./transcript-history.js";
 
 const VOICES = [
   "Aiden",
@@ -188,6 +189,15 @@ const stage = new AvatarStage(stageNode);
 let client = null;
 const microphoneMute = new MicrophoneMuteControl(muteBtn, () => client);
 let subtitleTimer = 0;
+
+// ── Conversation history ─────────────────────────────────────────────────
+// Bounded, local-only record of what was said (see transcript-history.js).
+// Session scrollback is always on; storage persistence is opt-in. Published
+// on globalThis so the standalone-upload path (extracted by tests) can record
+// its reply without importing anything: same pattern as __gemmaTrace.
+const transcriptHistory = new TranscriptHistory(localStorage);
+transcriptHistory.hydrate();
+globalThis.__gemmaHistory = transcriptHistory;
 /** @type {{ lb: boolean, allowDirect: boolean, demo?: boolean }} */
 let config = { lb: false, allowDirect: true, demo: false };
 
@@ -258,6 +268,18 @@ const TEXT_UPLOAD_EXTS = new Set([
   ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh",
 ]);
 
+// Per-kind upload caps in bytes. Evidence, not habit: the WebSocket stack
+// used to close uploads around 12 MB raw (Bun's default 16 MiB message cap,
+// now lifted to 128 MiB server-side), and base64 inflates 4/3 in the tab —
+// these keep every browser-side payload well under the stack ceiling and
+// bound memory. Backends truncate text at 16,000 chars anyway, so a huge
+// text file buys nothing.
+const UPLOAD_LIMITS = Object.freeze({
+  text: 1 * 1024 * 1024,
+  image: 25 * 1024 * 1024,
+  video: 64 * 1024 * 1024,
+});
+
 /**
  * Classify an upload the same way the backend does: image/video by MIME,
  * text by MIME (`text/*`) or by file extension (browsers often report no MIME
@@ -280,6 +302,12 @@ async function analyzeUpload(file) {
   const kind = uploadKind(file);
   if (!kind) {
     setCaption("ONLY IMAGE, VIDEO, OR TEXT FILES ARE SUPPORTED", "error");
+    return;
+  }
+  // Reject oversized files before reading a single byte into the tab.
+  const limit = UPLOAD_LIMITS[kind];
+  if (typeof file.size === "number" && file.size > limit) {
+    setCaption(`FILE TOO LARGE — MAX ${limit / 1048576} MB`, "error");
     return;
   }
   // When the browser reports no MIME type for a text-like extension, send
@@ -313,6 +341,9 @@ async function analyzeUpload(file) {
         setCaption("FILE READ — RESPONSE IN SUBTITLES", "live");
         showSubtitles(reply);
         fadeSubtitles(14000);
+        // Recorded for the local history panel (globalThis pattern keeps this
+        // extracted block import-free for the upload-gate tests).
+        globalThis.__gemmaHistory?.append("assistant", reply);
         return;
       }
       if (json?.received) {
@@ -483,12 +514,23 @@ async function startSession() {
   });
 
   c.addEventListener("transcript", (e) => {
-    const { role, text } = /** @type {CustomEvent} */ (e).detail;
+    const { role, text, partial } = /** @type {CustomEvent} */ (e).detail;
     if (role === "assistant" && text) showSubtitles(text);
+    // History records only FINAL user transcripts (partial deltas are the
+    // same utterance re-sent cumulatively). Assistant text is captured once,
+    // consolidated, on response-finished below.
+    if (role === "user" && text && !partial) transcriptHistory.append("user", text);
   });
 
-  c.addEventListener("response-finished", () => {
+  c.addEventListener("response-finished", (e) => {
+    const { status, audible, transcript } = /** @type {CustomEvent} */ (e).detail;
     fadeSubtitles();
+    // Keep what the listener actually heard: a completed reply, or a barge-in
+    // that played before cancellation. A speculative response that never
+    // sounded is not part of the conversation.
+    if (transcript && (status === "completed" || audible)) {
+      transcriptHistory.append("assistant", transcript);
+    }
   });
 
   // Visual-only receipt for relayed messages (zero filler: nothing spoken).
@@ -561,6 +603,7 @@ async function sendTypedPrompt() {
 
   promptInput.value = "";
   promptInput.style.height = "auto";
+  transcriptHistory.append("user", text);
   client.sendUserText(text);
   client.requestResponse();
 }
@@ -643,6 +686,12 @@ mountGestureControls({
   root: document.querySelector("#gesture-panel"),
   toggle: document.querySelector("#gesture-btn"),
   stage, report: trace,
+});
+mountTranscriptPanel({
+  root: document.querySelector("#transcript-panel"),
+  toggle: document.querySelector("#transcript-btn"),
+  history: transcriptHistory,
+  report: trace,
 });
 
 
