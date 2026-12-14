@@ -36,6 +36,15 @@ BaseOpenAICompatibleHandler.setup = _patched_setup
 _ORIGINAL_PARSE_CLIENT_EVENT = RealtimeService.parse_client_event
 
 
+_UPLOAD_LIMITS_BYTES = {"text": 1 * 1024 * 1024, "image": 25 * 1024 * 1024, "video": 64 * 1024 * 1024}
+_TEXT_UPLOAD_EXTS = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh"}
+_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+
+class _UploadValidationError(ValueError):
+    """A supported upload failed its server-side type/size policy."""
+
+
 @dataclass
 class _DecodedUpload:
     filename: str
@@ -43,20 +52,60 @@ class _DecodedUpload:
     data: bytes
 
 
-def _strip_data_url_prefix(file_data: str) -> str:
-    if file_data.startswith("data:") and "," in file_data:
-        return file_data.split(",", 1)[1]
-    return file_data
+def _classify_upload(filename: str, mime_type: str) -> str | None:
+    mime = mime_type.lower()
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("video/"):
+        return "video"
+    if mime.startswith("text/") or Path(filename).suffix.lower() in _TEXT_UPLOAD_EXTS:
+        return "text"
+    return None
+
+
+def _base64_payload(file_data: str) -> str | None:
+    payload = file_data
+    if payload.startswith("data:"):
+        header, separator, payload = payload.partition(",")
+        if not separator or not header.lower().endswith(";base64"):
+            return None
+    if not payload:
+        return None
+    padding = len(payload) - len(payload.rstrip("="))
+    if padding > 2:
+        return None
+    body = payload[:-padding] if padding else payload
+    if "=" in body or any(char not in _BASE64_ALPHABET for char in body):
+        return None
+    if padding and (len(payload) % 4 != 0 or (padding == 1 and len(body) % 4 != 3) or (padding == 2 and len(body) % 4 != 2)):
+        return None
+    if not padding and len(payload) % 4 == 1:
+        return None
+    return payload
 
 
 def _decode_upload_payload(part: dict[str, Any]) -> _DecodedUpload | None:
     filename = str(part.get("filename") or "upload")
     mime_type = str(part.get("mime_type") or "application/octet-stream")
+    if len(filename) > 512 or len(mime_type) > 256:
+        raise _UploadValidationError("upload metadata exceeds the supported limit")
+    kind = _classify_upload(filename, mime_type)
+    if kind is None:
+        raise _UploadValidationError("unsupported file type")
     raw = part.get("file_data")
     if not isinstance(raw, str) or not raw:
         return None
+    encoded = _base64_payload(raw)
+    if encoded is None:
+        return None
+    padding = len(encoded) - len(encoded.rstrip("="))
+    decoded_size = (len(encoded) * 3) // 4 - padding
+    limit = _UPLOAD_LIMITS_BYTES[kind]
+    if decoded_size > limit:
+        raise _UploadValidationError(f"{kind} file exceeds the {limit // (1024 * 1024)} MiB limit")
     try:
-        data = base64.b64decode(_strip_data_url_prefix(raw), validate=False)
+        normalized = encoded + ("=" * ((-len(encoded)) % 4))
+        data = base64.b64decode(normalized, validate=True)
     except Exception:
         return None
     return _DecodedUpload(filename=filename, mime_type=mime_type, data=data)
@@ -103,14 +152,14 @@ def _load_video_audio_stt_model():
         return None
 
     device = os.environ.get("VIDEO_AUDIO_STT_DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
-    for model_name in _video_audio_stt_model_candidates():
+    for candidate_index, model_name in enumerate(_video_audio_stt_model_candidates(), 1):
         try:
-            logger.info("loading video-audio STT model: name=%s device=%s", model_name, device)
+            logger.info("loading video-audio STT model candidate=%d device=%s", candidate_index, device)
             _VIDEO_AUDIO_STT_MODEL = load_nano_parakeet(model_name=model_name, device=device)
-            logger.info("video-audio STT model ready: name=%s", model_name)
+            logger.info("video-audio STT model ready")
             return _VIDEO_AUDIO_STT_MODEL
         except Exception as exc:
-            logger.warning("video-audio STT model load failed: name=%s error=%s", model_name, exc)
+            logger.warning("video-audio STT model load failed: candidate=%d error_type=%s", candidate_index, type(exc).__name__)
 
     _VIDEO_AUDIO_STT_UNAVAILABLE = True
     logger.warning("video-audio STT unavailable: no candidate model could be loaded from local cache")
@@ -181,7 +230,7 @@ def _video_audio_to_transcript(upload: _DecodedUpload) -> str:
         capture_output=True,
     )
     if extract.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size == 0:
-        logger.info("video audio extraction failed: name=%s", upload.filename)
+        logger.info("video audio extraction failed")
         return ""
 
     try:
@@ -191,33 +240,36 @@ def _video_audio_to_transcript(upload: _DecodedUpload) -> str:
             text = str(result.text or "").strip()
         else:
             text = str(result or "").strip()
-        logger.info("video audio transcribed: name=%s chars=%d", upload.filename, len(text))
+        logger.info("video audio transcribed: chars=%d", len(text))
         return text
     except Exception as exc:
-        logger.warning("video audio transcription failed: name=%s error=%s", upload.filename, exc)
+        logger.warning("video audio transcription failed: error_type=%s", type(exc).__name__)
         return ""
 
 
 def _file_to_supported_parts(part: dict[str, Any]) -> list[dict[str, Any]]:
-    upload = _decode_upload_payload(part)
+    try:
+        upload = _decode_upload_payload(part)
+    except _UploadValidationError as exc:
+        logger.warning("upload rejected: %s", exc)
+        return [{"type": "input_text", "text": f"Upload rejected by the local server: {exc}. No file contents were processed."}]
     if upload is None:
         logger.warning("upload parse failed: missing or invalid file_data")
         return []
 
-    mime = upload.mime_type.lower()
     name = upload.filename
-    logger.info("upload received: name=%s mime=%s bytes=%d", name, upload.mime_type, len(upload.data))
+    kind = _classify_upload(name, upload.mime_type)
+    logger.info("upload received: type=%s bytes=%d", kind, len(upload.data))
 
-    if mime.startswith("image/"):
+    if kind == "image":
         b64 = base64.b64encode(upload.data).decode("ascii")
         return [{"type": "input_image", "image_url": f"data:{upload.mime_type};base64,{b64}"}]
 
-    if mime.startswith("video/"):
+    if kind == "video":
         transcript = _video_audio_to_transcript(upload)
         frames = _video_to_frame_data_urls(upload)
         logger.info(
-            "video upload processed: name=%s frames=%d transcript_chars=%d",
-            name,
+            "video upload processed: frames=%d transcript_chars=%d",
             len(frames),
             len(transcript),
         )
@@ -243,9 +295,7 @@ def _file_to_supported_parts(part: dict[str, Any]) -> list[dict[str, Any]]:
         return parts
 
     # For text-like files, provide the file contents directly to the model.
-    text_exts = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh"}
-    ext = Path(name).suffix.lower()
-    if mime.startswith("text/") or ext in text_exts:
+    if kind == "text":
         text = upload.data.decode("utf-8", errors="replace")
         snippet = text if len(text) <= 16000 else f"{text[:16000]}\n\n[truncated]"
         return [
@@ -327,8 +377,112 @@ def _patch_qwen3_gguf_paths() -> None:
 _patch_qwen3_gguf_paths()
 
 
-from speech_to_speech.s2s_pipeline import main
+# ── Optional XTTS-v2 (Coqui) TTS engine ──────────────────────────────
+#
+# The upstream `speech-to-speech` package only knows chatTTS/facebookMMS/
+# pocket/kokoro/qwen3. We add `--tts xtts` (or GEMMA_TTS_ENGINE=xtts) on top
+# without touching the installed package:
+#
+#   1. translate `--tts xtts` / `--xtts-*` CLI options into environment vars
+#      (argparse would reject them otherwise),
+#   2. patch `parse_arguments` so the module kwargs report tts="xtts",
+#   3. patch `get_tts_handler` to build our XttsTTSHandler for that engine.
+#
+# Everything else (VAD, STT, LLM, realtime websocket, avatar frontend) is
+# unchanged, and audio still leaves the TTS stage as PCM16 @ 16 kHz.
+
+from xtts_engine import XTTS_TTS_ALIASES, normalize_engine, strip_xtts_argv
+
+
+def _pipeline_shared_state(candidates: list[Any]) -> tuple[Any, Any]:
+    """Extract per-pipeline cancel_scope/speculative_turns injected by the s2s server."""
+    from speech_to_speech.arguments_classes.qwen3_tts_arguments import Qwen3TTSHandlerArguments
+
+    for candidate in candidates:
+        if isinstance(candidate, Qwen3TTSHandlerArguments):
+            return (
+                getattr(candidate, "cancel_scope", None),
+                getattr(candidate, "speculative_turns", None),
+            )
+    return None, None
+
+
+def _patch_xtts_support() -> None:
+    from speech_to_speech import s2s_pipeline as s2s
+
+    requested_engine = os.environ.get("GEMMA_TTS_ENGINE", "").strip().lower()
+    if requested_engine in XTTS_TTS_ALIASES:
+        os.environ["GEMMA_TTS_ENGINE"] = "xtts"
+
+    original_parse_arguments = s2s.parse_arguments
+
+    def _patched_parse_arguments():
+        sys.argv = strip_xtts_argv(list(sys.argv))
+        parsed = original_parse_arguments()
+        engine = normalize_engine(os.environ.get("GEMMA_TTS_ENGINE", "") or getattr(parsed.module_kwargs, "tts", ""))
+        if engine == "xtts":
+            os.environ["GEMMA_TTS_ENGINE"] = "xtts"
+            parsed.module_kwargs.tts = "xtts"
+            logger.info(
+                "TTS engine: xtts | voice directory configured: %s | explicit speaker file configured: %s",
+                bool(os.environ.get("XTTS_VOICE_DIR", "").strip()),
+                bool(os.environ.get("XTTS_SPEAKER_WAV", "").strip()),
+            )
+        return parsed
+
+    s2s.parse_arguments = _patched_parse_arguments
+
+    original_get_tts_handler = s2s.get_tts_handler
+
+    def _patched_get_tts_handler(
+        module_kwargs,
+        stop_event,
+        lm_response_queue,
+        send_audio_chunks_queue,
+        should_listen,
+        *args: Any,
+        **kwargs: Any,
+    ):
+        engine = normalize_engine(str(getattr(module_kwargs, "tts", "") or ""))
+        if engine != "xtts":
+            # `--local_mac_optimal_settings` (or a JSON args file) can rewrite
+            # module_kwargs.tts, so honour GEMMA_TTS_ENGINE as a fallback.
+            engine = normalize_engine(os.environ.get("GEMMA_TTS_ENGINE", ""))
+        if engine != "xtts":
+            return original_get_tts_handler(
+                module_kwargs,
+                stop_event,
+                lm_response_queue,
+                send_audio_chunks_queue,
+                should_listen,
+                *args,
+                **kwargs,
+            )
+
+        from xtts_engine import setup_kwargs_from_env
+        from xtts_tts_handler import XttsTTSHandler
+
+        setup_kwargs = setup_kwargs_from_env()
+        cancel_scope, speculative_turns = _pipeline_shared_state([*args, *kwargs.values()])
+        setup_kwargs["cancel_scope"] = cancel_scope
+        setup_kwargs["speculative_turns"] = speculative_turns
+
+        logger.info("Building XTTS TTS handler")
+        return XttsTTSHandler(
+            stop_event,
+            queue_in=lm_response_queue,
+            queue_out=send_audio_chunks_queue,
+            setup_args=(should_listen,),
+            setup_kwargs=setup_kwargs,
+        )
+
+    s2s.get_tts_handler = _patched_get_tts_handler
+    logger.debug("XTTS TTS support patched into speech_to_speech.s2s_pipeline")
 
 
 if __name__ == "__main__":
+    _patch_xtts_support()
+
+    from speech_to_speech.s2s_pipeline import main
+
     sys.exit(main())

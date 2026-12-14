@@ -112,3 +112,18 @@ This is the durable, repository-level handoff for Gemma Avatar work done through
 - **Source:** Ported the feature from `origin/arena/ad5ec374-gemma-avatar` commit `6ccb621`, a direct descendant of active commit `a705973`.
 - **Resolution:** Added mood, facial-expression, gaze, and idle-motion controls to Gesture Studio. Reworked the markup so each select has an explicit label and the action button is a sibling in the control row; added regression assertions for those relationships.
 - **Verification:** Gesture UI and avatar-control tests passed from an isolated dependency-complete snapshot. Live HTML/CSS smoke check passed, the preview and relay started on ports `3000` and `8765`, syntax/whitespace checks passed, and the live tunnel E2E suite passed 55/55.
+
+### 2026-12-10 — ESM syntax check lacked module context
+
+- **Symptom:** `git show <remote-file> | node --check` reported `SyntaxError: Unexpected token 'export'` for `src/s2s/ws-tunnel.js`.
+- **Cause:** Node treated piped stdin as CommonJS, while the source file is an ES module; this was a check invocation issue, not a source syntax failure.
+- **Resolution:** Checked the file by path inside an extracted repository snapshot with its `package.json` module context.
+- **Verification:** `node --check src/s2s/ws-tunnel.js` passed, and `demo/tests/test-tunnel-identity.mjs` passed all four assertions.
+
+### 2026-12-10 — repository feature-marker scan passed `-E` as a pattern
+
+- **Symptom:** The read-only `rg` scan failed with `grep config error: unknown encoding: TODO|FIXME|...`.
+- **Command:** `rg -n ... -E 'TODO|FIXME|...'`.
+- **Cause (confirmed):** In ripgrep, `-E` selects a text encoding; it does not introduce a regex pattern. The pattern belongs after `-e`.
+- **Resolution:** Re-ran the same scan with `-e`.
+- **Verification:** The corrected command exited successfully and found the documented Gesture Studio “Next useful additions” section. No application code or tests were affected.

@@ -26,7 +26,14 @@ function trace(tag, data) {
 export class HttpTunnelSocket {
   /** @param {string} url Base tunnel URL (http/https), e.g. "/api/rt". */
   constructor(url) {
-    this._sid = "s" + Math.random().toString(36).slice(2, 8);
+    // Tunnel paths are bearer capabilities: anyone who guesses an active ID
+    // can read or inject its conversation traffic. Use the full CSPRNG output,
+    // not Math.random() or a short identifier (which also risks collisions at
+    // scale). The server accepts alphanumeric suffixes, so lowercase hex keeps
+    // the existing URL shape unchanged.
+    const random = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    this._sid = "s" + id;
     const base =
       (typeof globalThis.location !== "undefined" && globalThis.location.href) ||
       "http://localhost/";
@@ -40,7 +47,8 @@ export class HttpTunnelSocket {
     this.binaryType = "blob"; // accepted for API compatibility (text only)
     this._closed = false;
     this._polls = 0;
-    trace("tunnel-new", { url: this._url });
+    // The tunnel path carries a bearer capability; do not include it in traces.
+    trace("tunnel-new", {});
     this._loop();
   }
 
@@ -63,7 +71,7 @@ export class HttpTunnelSocket {
       try {
         fn(event);
       } catch (err) {
-        console.error(`[tunnel] ${type} listener failed`, err);
+        console.error(`[tunnel] ${type} listener failed (${err?.name ?? "Error"})`);
       }
     }
   }
@@ -78,7 +86,7 @@ export class HttpTunnelSocket {
         const resp = await fetch(this._url, { method: "POST", body: data });
         if (!resp.ok) trace("tunnel-send-failed", { status: resp.status });
       } catch (err) {
-        trace("tunnel-send-error", { err: String(err) });
+        trace("tunnel-send-error", { errorName: err?.name ?? "Error" });
         if (!this._closed) this._emit("error", { error: err });
       }
     });
@@ -114,7 +122,7 @@ export class HttpTunnelSocket {
         clearTimeout(timer);
         if (this._closed) return;
         failures += 1;
-        trace("tunnel-poll-fail", { err: String(err), failures });
+        trace("tunnel-poll-fail", { errorName: err?.name ?? "Error", failures });
         // Fail fast while handshaking so connect() surfaces a visible error;
         // once open, transient hiccups just retry.
         if (this.readyState === HttpTunnelSocket.CONNECTING && failures >= 3) {

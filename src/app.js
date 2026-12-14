@@ -17,12 +17,16 @@
 /** @typedef {any} AudioContext */
 
 import { S2sWsRealtimeClient } from "./s2s/s2s-ws-client.js";
+import { createSingleFlight } from "./single-flight.js";
 import { mountGestureControls } from "./gestures.js";
 import { TabAudioExperiment } from "./tab-audio-experiment.js";
 import { MicrophoneMuteControl } from "./microphone-mute.js";
 import { LipProfileStore } from "./lip-profile-store.js";
 import { AvatarStage, AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GESTURES, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./avatar.js";
+import { PointerAttention } from "./attention.js";
 import { DemoLips, setDemoLips, setSpeechStartHook, setDemoVoice, rankDemoVoices, chooseDemoVoice, loadPronunciationDictionary } from "./demo-voice.js";
+import { TranscriptHistory, mountTranscriptPanel } from "./transcript-history.js";
+import { classifyUpload, UPLOAD_LIMITS } from "./upload-guards.js";
 
 const VOICES = [
   "Aiden",
@@ -56,6 +60,7 @@ const STORAGE_KEYS = {
   instructions: "avatar.instructions",
   directUrl: "avatar.directUrl",
   subtitles: "avatar.subtitles",
+  pointerAttention: "avatar.pointerAttention",
 };
 
 /** Function tools declared to the backend: the model plays the avatar. */
@@ -154,6 +159,7 @@ const inputVoice = /** @type {HTMLSelectElement} */ ($("#voice"));
 const inputInstructions = /** @type {HTMLTextAreaElement} */ ($("#instructions"));
 const inputDirectUrl = /** @type {HTMLInputElement} */ ($("#direct-url"));
 const inputSubtitles = /** @type {HTMLInputElement} */ ($("#subtitles-toggle"));
+const inputPointerAttention = /** @type {HTMLInputElement} */ ($("#pointer-attention-toggle"));
 const directUrlRow = $("#direct-url-row");
 const inputLb = /** @type {HTMLInputElement} */ ($("#lb-toggle"));
 const lbRow = $("#lb-row");
@@ -164,12 +170,12 @@ const lbRow = $("#lb-row");
 // failures are diagnosable from the server side.
 function trace(tag, data = {}) {
   try {
-    const entry = { t: new Date().toISOString().slice(11, 23), tag, ...data };
-    console.log("[trace]", tag, data);
+    // Keep only the event tag in logs. Details, including error text and any
+    // request context, are neither printed nor sent to the server.
+    console.log("[trace]", tag);
     fetch("api/trace", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(entry),
+      headers: { "X-Trace-Tag": String(tag).slice(0, 64) },
     }).catch(() => {});
   } catch {
     // tracing must never break the app
@@ -180,14 +186,24 @@ window.addEventListener("error", (e) =>
   trace("window-error", { msg: String(e.message), src: String(e.filename || ""), line: e.lineno }));
 window.addEventListener("unhandledrejection", (e) =>
   trace("unhandled-rejection", { msg: String(e.reason) }));
-trace("boot", { href: location.href, origin: location.origin, ua: navigator.userAgent.slice(0, 120) });
+trace("boot", { origin: location.origin, ua: navigator.userAgent.slice(0, 120) });
 
 // ── State ────────────────────────────────────────────────────────────────
 const stage = new AvatarStage(stageNode);
 /** @type {S2sWsRealtimeClient | null} */
 let client = null;
+const runSessionStart = createSingleFlight();
 const microphoneMute = new MicrophoneMuteControl(muteBtn, () => client);
 let subtitleTimer = 0;
+
+// ── Conversation history ─────────────────────────────────────────────────
+// Bounded, local-only record of what was said (see transcript-history.js).
+// Session scrollback is always on; storage persistence is opt-in. Published
+// on globalThis so the standalone-upload path (extracted by tests) can record
+// its reply without importing anything: same pattern as __gemmaTrace.
+const transcriptHistory = new TranscriptHistory(localStorage);
+transcriptHistory.hydrate();
+globalThis.__gemmaHistory = transcriptHistory;
 /** @type {{ lb: boolean, allowDirect: boolean, demo?: boolean }} */
 let config = { lb: false, allowDirect: true, demo: false };
 
@@ -199,15 +215,20 @@ function loadSettings() {
       localStorage.getItem(STORAGE_KEYS.directUrl) ||
       "ws://localhost:8765/v1/realtime",
     subtitles: localStorage.getItem(STORAGE_KEYS.subtitles) !== "0",
+    // Default ON: the idle avatar follows the pointer and reaches on tap.
+    pointerAttention: localStorage.getItem(STORAGE_KEYS.pointerAttention) !== "0",
   };
 }
 let settings = loadSettings();
+// Apply the persisted pointer-attention choice before any input arrives.
+stage.setPointerAttentionEnabled(settings.pointerAttention);
 
 function saveSettings() {
   localStorage.setItem(STORAGE_KEYS.voice, settings.voice);
   localStorage.setItem(STORAGE_KEYS.instructions, settings.instructions);
   localStorage.setItem(STORAGE_KEYS.directUrl, settings.directUrl);
   localStorage.setItem(STORAGE_KEYS.subtitles, settings.subtitles ? "1" : "0");
+  localStorage.setItem(STORAGE_KEYS.pointerAttention, settings.pointerAttention ? "1" : "0");
 }
 
 /** Persona + whatever extra guidance the user typed in Settings. */
@@ -251,28 +272,9 @@ function readFileAsBase64(file) {
 }
 
 
-// Text-like extensions the local backend reads as plain text. Keep in sync with
-// `text_exts` in local_s2s_launcher.py (which already supports these uploads).
-const TEXT_UPLOAD_EXTS = new Set([
-  ".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx",
-  ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh",
-]);
-
-/**
- * Classify an upload the same way the backend does: image/video by MIME,
- * text by MIME (`text/*`) or by file extension (browsers often report no MIME
- * for .md, .py, .json, …).
- * @param {File} file
- * @returns {"image" | "video" | "text" | null}
- */
+/** Classify using the same rules enforced by the server before forwarding. */
 function uploadKind(file) {
-  const mime = (file.type || "").toLowerCase();
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
-  const dot = file.name.lastIndexOf(".");
-  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
-  if (mime.startsWith("text/") || TEXT_UPLOAD_EXTS.has(ext)) return "text";
-  return null;
+  return classifyUpload(file.name, file.type);
 }
 
 /** @param {File} file */
@@ -280,6 +282,12 @@ async function analyzeUpload(file) {
   const kind = uploadKind(file);
   if (!kind) {
     setCaption("ONLY IMAGE, VIDEO, OR TEXT FILES ARE SUPPORTED", "error");
+    return;
+  }
+  // Reject oversized files before reading a single byte into the tab.
+  const limit = UPLOAD_LIMITS[kind];
+  if (typeof file.size === "number" && file.size > limit) {
+    setCaption(`FILE TOO LARGE — MAX ${limit / 1048576} MB`, "error");
     return;
   }
   // When the browser reports no MIME type for a text-like extension, send
@@ -313,6 +321,9 @@ async function analyzeUpload(file) {
         setCaption("FILE READ — RESPONSE IN SUBTITLES", "live");
         showSubtitles(reply);
         fadeSubtitles(14000);
+        // Recorded for the local history panel (globalThis pattern keeps this
+        // extracted block import-free for the upload-gate tests).
+        globalThis.__gemmaHistory?.append("assistant", reply);
         return;
       }
       if (json?.received) {
@@ -323,7 +334,7 @@ async function analyzeUpload(file) {
     }
     setCaption("START TALKING FIRST, THEN ATTACH A FILE", "error");
   } catch (err) {
-    console.error("upload analysis failed", err);
+    console.error("upload analysis failed:", err instanceof Error ? err.name : "Error");
     setCaption("UPLOAD FAILED, TRY ANOTHER FILE", "error");
   } finally {
     attachBtn.disabled = false;
@@ -411,7 +422,28 @@ function runTool(name, argsJson, callId) {
 }
 
 // ── Session lifecycle ────────────────────────────────────────────────────
-async function startSession() {
+function startSession() {
+  // Share the entire permission + handshake attempt. The main button is
+  // disabled immediately, and a typed prompt can await the same attempt
+  // instead of creating a second microphone stream or backend session.
+  return runSessionStart(async () => {
+    if (client && client.status !== "closed" && client.status !== "error") return;
+    setMainButton("busy", "Requesting microphone…");
+    setCaption("REQUESTING MICROPHONE…", "live");
+    try {
+      await startSessionAttempt();
+    } catch (error) {
+      console.error("session startup failed:", error instanceof Error ? error.name : "Error");
+      setCaption("COULD NOT CONNECT, TAP TO RETRY", "error");
+    } finally {
+      if ((!client || client.status === "closed" || client.status === "error") && mainAction === "busy") {
+        setMainButton("start", "Start talking");
+      }
+    }
+  });
+}
+
+async function startSessionAttempt() {
   // Everything audible hangs off the avatar's AudioContext; resume it inside
   // the tap gesture or iOS keeps it suspended (silent).
   stage.resume();
@@ -459,8 +491,11 @@ async function startSession() {
   client = c;
 
   trace("start-session", { mode: config.lb ? "proxy" : "direct" });
-  c.addEventListener("session", (e) =>
-    trace("grant", { info: /** @type {CustomEvent} */ (e).detail.info }));
+  c.addEventListener("session", (e) => {
+    const info = /** @type {CustomEvent} */ (e).detail.info;
+    // connectUrl is a bearer tunnel capability; never put it in traces.
+    trace("grant", { granted: Boolean(info?.connectUrl), demoVoice: Boolean(info?.demoVoice) });
+  });
   c.addEventListener("server-error", (e) =>
     trace("server-error", { error: String(/** @type {CustomEvent} */ (e).detail.error) }));
 
@@ -483,12 +518,24 @@ async function startSession() {
   });
 
   c.addEventListener("transcript", (e) => {
-    const { role, text } = /** @type {CustomEvent} */ (e).detail;
+    const { role, text, partial } = /** @type {CustomEvent} */ (e).detail;
     if (role === "assistant" && text) showSubtitles(text);
+    // History records only FINAL user transcripts (partial deltas are the
+    // same utterance re-sent cumulatively). Assistant text is captured once,
+    // consolidated, on response-finished below.
+    if (role === "user" && text && !partial) transcriptHistory.append("user", text);
   });
 
-  c.addEventListener("response-finished", () => {
+  c.addEventListener("response-finished", (e) => {
+    const { status, transcript } = /** @type {CustomEvent} */ (e).detail;
     fadeSubtitles();
+    // Commit only completed responses. The protocol has no word-to-audio
+    // alignment, so a cancelled transcript may include queued, unheard text
+    // even if an earlier sample played; omit the whole partial reply rather
+    // than claim unsounded words were heard.
+    if (transcript && status === "completed") {
+      transcriptHistory.append("assistant", transcript);
+    }
   });
 
   // Visual-only receipt for relayed messages (zero filler: nothing spoken).
@@ -506,7 +553,7 @@ async function startSession() {
 
   c.addEventListener("server-error", (e) => {
     const error = /** @type {CustomEvent} */ (e).detail.error;
-    console.warn("server error:", error);
+    console.warn("server error:", error instanceof Error ? error.name : "Error");
   });
 
   c.addEventListener("error", () => {
@@ -524,7 +571,7 @@ async function startSession() {
     } else if (code === "join-expired") {
       setCaption("YOUR SPOT EXPIRED, TAP TO TRY AGAIN", "error");
     } else if (code !== "aborted") {
-      console.error(err);
+      console.error("realtime connection failed:", err instanceof Error ? err.name : "Error");
       setCaption("COULD NOT CONNECT, TAP TO RETRY", "error");
     }
     await endSession(true);
@@ -561,6 +608,7 @@ async function sendTypedPrompt() {
 
   promptInput.value = "";
   promptInput.style.height = "auto";
+  transcriptHistory.append("user", text);
   client.sendUserText(text);
   client.requestResponse();
 }
@@ -644,6 +692,18 @@ mountGestureControls({
   toggle: document.querySelector("#gesture-btn"),
   stage, report: trace,
 });
+mountTranscriptPanel({
+  root: document.querySelector("#transcript-panel"),
+  toggle: document.querySelector("#transcript-btn"),
+  history: transcriptHistory,
+  report: trace,
+});
+
+// Pointer attention: the idle avatar follows the real cursor with its eyes
+// and reaches toward it when you tap the stage (drag still orbits the camera).
+// See ATTENTION.md — pointer events + engine ray cast, never camera sensing.
+const pointerAttention = new PointerAttention({ stage, report: trace });
+pointerAttention.attach(window, stageNode);
 
 
 const captureStart = document.querySelector("#capture-start");
@@ -814,6 +874,7 @@ settingsBtn.addEventListener("click", () => {
   inputInstructions.value = settings.instructions;
   inputDirectUrl.value = settings.directUrl;
   inputSubtitles.checked = settings.subtitles;
+  inputPointerAttention.checked = settings.pointerAttention;
   inputLb.checked = config.lb;
   lbRow.hidden = !config.allowDirect;
   settingsDialog.showModal();
@@ -825,11 +886,13 @@ settingsDialog.addEventListener("close", () => {
     instructions: inputInstructions.value,
     directUrl: inputDirectUrl.value.trim(),
     subtitles: inputSubtitles.checked,
+    pointerAttention: inputPointerAttention.checked,
   };
   saveSettings();
   // Routing choice applies to the next session start.
   config.lb = inputLb.checked;
   if (!settings.subtitles) subtitles.classList.remove("visible");
+  stage.setPointerAttentionEnabled(settings.pointerAttention);
   // Voice/instructions apply live to an ongoing session.
   client?.updateSession({ voice: settings.voice, instructions: effectiveInstructions() });
 });
@@ -886,7 +949,7 @@ async function boot() {
       },
     });
   } catch (err) {
-    console.error(err);
+    console.error("avatar initialization failed:", err instanceof Error ? err.name : "Error");
     loading.textContent = "The avatar failed to load. Check the console and reload.";
     setCaption("AVATAR FAILED TO LOAD", "error");
     return;
@@ -898,7 +961,7 @@ async function boot() {
   attachBtn.disabled = false;
 
   // Debug handles
-  Object.assign(window, { stage, getClient: () => client });
+  Object.assign(window, { stage, pointerAttention, getClient: () => client });
 }
 
 void boot();

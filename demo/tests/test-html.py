@@ -1,6 +1,7 @@
 """Parses the real index.html: tag balance + upload control attributes."""
 import sys
 from html.parser import HTMLParser
+from pathlib import Path
 
 VOID = {"input", "br", "meta", "link", "img", "hr", "source", "track", "wbr",
         "area", "base", "col", "embed", "param"}
@@ -26,7 +27,8 @@ class P(HTMLParser):
         else:
             self.stack.pop()
 
-html = open("/home/user/gemma-avatar/index.html").read()
+ROOT = Path(__file__).resolve().parents[2]
+html = (ROOT / "index.html").read_text(encoding="utf-8")
 p = P()
 p.feed(html)
 p.close()

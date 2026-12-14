@@ -1,10 +1,15 @@
 // Tests the REAL code extracted from src/app.js (upload gate) and
 // src/s2s/s2s-ws-client.js (sendUserFile) — not copies.
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { classifyUpload, UPLOAD_LIMITS } from "../../src/upload-guards.js";
 
-const appSrc = fs.readFileSync("/home/user/gemma-avatar/src/app.js", "utf8");
-const start = appSrc.indexOf("const TEXT_UPLOAD_EXTS");
-const end = appSrc.indexOf("// \u2500\u2500 Button");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const appSrc = fs.readFileSync(path.join(ROOT, "src/app.js"), "utf8");
+const start = appSrc.indexOf("function uploadKind(file) {");
+const end = appSrc.indexOf("// ── Button");
 if (start < 0 || end <= start) {
   console.error("FAIL: could not locate changed block in src/app.js");
   process.exit(1);
@@ -17,17 +22,19 @@ let captions = [];
 let sends = [];
 let requestCount = 0;
 let readShouldFail = false;
+let readCalls = 0;
 const attachBtn = { disabled: false };
 function setCaption(text, kind = "") { captions.push({ text, kind }); }
 function readFileAsBase64(file) {
+  readCalls++;
   if (readShouldFail) return Promise.reject(new Error("file read failed"));
   return Promise.resolve("QUJD");
 }
 
 const factory = new Function(
   "setCaption", "readFileAsBase64", "attachBtn", "fetch", "showSubtitles", "fadeSubtitles",
-  "config", "speakDemoText",
-  `let client = null;\n${code}\nreturn { TEXT_UPLOAD_EXTS, uploadKind, analyzeUpload, setClient(c) { client = c; } };`
+  "config", "speakDemoText", "classifyUpload", "UPLOAD_LIMITS",
+  `let client = null;\n${code}\nreturn { uploadKind, analyzeUpload, setClient(c) { client = c; } };`
 );
 let shown = [];
 let fadeCalls = 0;
@@ -39,7 +46,8 @@ const fetchStub = async () =>
     ? { ok: false, status: 404, json: async () => ({}) }
     : { ok: true, status: 200, json: async () => fetchBody };
 const gate = factory(setCaption, readFileAsBase64, attachBtn, fetchStub,
-  (text) => shown.push(text), () => fadeCalls++, configObj, (text) => spoken.push(text));
+  (text) => shown.push(text), () => fadeCalls++, configObj, (text) => spoken.push(text),
+  classifyUpload, UPLOAD_LIMITS);
 
 function mockClient(status = "connected") {
   return {
@@ -50,7 +58,7 @@ function mockClient(status = "connected") {
     requestResponse() { requestCount++; },
   };
 }
-function reset() { captions = []; sends = []; requestCount = 0; readShouldFail = false; attachBtn.disabled = false; shown = []; fadeCalls = 0; spoken = []; fetchBody = null; }
+function reset() { captions = []; sends = []; requestCount = 0; readShouldFail = false; readCalls = 0; attachBtn.disabled = false; shown = []; fadeCalls = 0; spoken = []; fetchBody = null; }
 async function run(file, client) {
   reset();
   gate.setClient(client);
@@ -122,6 +130,11 @@ await run({ name: "WEIRD.TXT", type: "" }, mockClient());
 check("uppercase .TXT extension handled",
   sends.length === 1 && sends[0].mime === "text/plain", JSON.stringify(sends));
 
+await run({ name: "too-large.txt", type: "text/plain", size: UPLOAD_LIMITS.text + 1 }, mockClient());
+check("oversized files are rejected before reading or sending",
+  captions[0]?.text === "FILE TOO LARGE — MAX 1 MB" && readCalls === 0 && sends.length === 0 && requestCount === 0,
+  JSON.stringify({ captions, readCalls, sends, requestCount }));
+
 // ---- still rejected (unchanged) ----
 for (const f of [{ name: "archive.zip", type: "application/zip" }, { name: "doc.pdf", type: "application/pdf" }, { name: "photo.png", type: "" }, { name: "Makefile", type: "" }]) {
   await run(f, mockClient());
@@ -174,7 +187,7 @@ check("no session + no standalone endpoint -> classic 'START TALKING FIRST'",
   JSON.stringify(captions));
 
 // ---- REAL sendUserFile (from s2s-ws-client.js) produces the wire payload ----
-const wsSrc = fs.readFileSync("/home/user/gemma-avatar/src/s2s/s2s-ws-client.js", "utf8");
+const wsSrc = fs.readFileSync(path.join(ROOT, "src/s2s/s2s-ws-client.js"), "utf8");
 const m = wsSrc.match(/ {2}sendUserFile\(fileBase64, filename, mimeType\) \{[\s\S]*?\n {2}\}/);
 if (!m) { check("locate real sendUserFile in s2s-ws-client.js", false); }
 else {
@@ -189,13 +202,16 @@ else {
     captured.item.content[0].file_data === "QUJD" &&
     captured.item.content[0].mime_type === "text/plain",
     JSON.stringify(captured));
-  fs.writeFileSync("/tmp/gemma-tests/ws_payload.json", JSON.stringify(captured));
-  console.log("[setup] wrote real wire payload to /tmp/gemma-tests/ws_payload.json for the backend test");
+  const tempRoot = process.env.GEMMA_TEST_TMPDIR || os.tmpdir();
+  const payloadPath = path.join(tempRoot, "gemma-tests", "ws_payload.json");
+  fs.mkdirSync(path.dirname(payloadPath), { recursive: true });
+  fs.writeFileSync(payloadPath, JSON.stringify(captured));
+  console.log(`[setup] wrote real wire payload to ${payloadPath} for the backend test`);
 }
 
 // ── Demo voice module: graceful no-op outside a browser ────────────────────
 {
-  const dv = await import("/home/user/gemma-avatar/src/demo-voice.js");
+  const dv = await import("../../src/demo-voice.js");
   check("demo-voice: demoSpeechAvailable() is false in Node (no speechSynthesis)",
     dv.demoSpeechAvailable() === false);
   let threw = false;

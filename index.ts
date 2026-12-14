@@ -24,6 +24,7 @@ import index from "./index.html";
 import { BackendRouter } from "./src/backend-router.js";
 import { AVATAR_GESTURES } from "./src/gestures.js";
 import { AVATAR_MOODS, AVATAR_EXPRESSIONS, AVATAR_GAZE_TARGETS, AVATAR_IDLE_STYLES } from "./src/avatar-control-config.js";
+import { inspectUploadPayload, MAX_REALTIME_MESSAGE_BYTES, validateRealtimeUploadMessage } from "./src/upload-guards.js";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,10 +94,16 @@ const backendRouter = new BackendRouter();
 const BACKEND_ROUTER_KEY = (Bun.env.BACKEND_ROUTER_KEY ?? "").trim();
 const PORT = Number(Bun.env.PORT ?? 3000);
 
-/** One line per request so proxied traffic is observable while debugging. */
+/** Keep request telemetry useful without recording query secrets or tunnel capabilities. */
+function safeRequestPath(pathname: string): string {
+  return pathname
+    .replace(/\/api\/(?:rt|r[a-f0-9]{32})-[a-z0-9]+\.json/gi, "/api/<tunnel>.json")
+    .replace(/\/rt\/[^/]+/g, "/rt/<session>");
+}
+
 function logReq(tag: string, req: Request) {
   const u = new URL(req.url);
-  console.log(`[http] ${tag} ${req.method} ${u.pathname}${u.search}`);
+  console.log(`[http] ${tag} ${req.method} ${safeRequestPath(u.pathname)}`);
 }
 
 /**
@@ -196,8 +203,10 @@ function getTunnel(sid: string, target = UPSTREAM_WS) {
 }
 
 /** Tunnel verbs on /api/rt-<sid>.json: GET= poll, POST= send, DELETE= close. */
+type RouteRequest = Request & { params: Record<string, string> };
+
 async function tunnelHttp(req: Request, body = "") {
-  const name = req.params.name ?? "";
+  const name = (req as RouteRequest).params.name ?? "";
   const m = /^(rt|r[a-f0-9]{32})-([A-Za-z0-9]+)\.json$/.exec(name);
   if (!m) return Response.json({ error: "Not found" }, { status: 404 });
   logReq("tunnel-" + req.method.toLowerCase(), req);
@@ -213,6 +222,8 @@ async function tunnelHttp(req: Request, body = "") {
     return Response.json({ messages: t.queue.splice(0), ended: t.ended });
   }
   if (req.method === "POST") {
+    const uploadCheck = validateRealtimeUploadMessage(body);
+    if (!uploadCheck.ok) return Response.json({ error: uploadCheck.error }, { status: uploadCheck.status });
     if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(body);
     else t.out.push(body);
     return Response.json({ ok: true });
@@ -241,6 +252,9 @@ function staticFile(dir: string, name: string): Response {
 const server = Bun.serve({
   hostname: "0.0.0.0",
   port: PORT,
+  // Base64 expands the 64 MiB video cap to <86 MiB. This aggregate ceiling
+  // leaves JSON headroom and bounds every request before route-level parsing.
+  maxRequestBodySize: MAX_REALTIME_MESSAGE_BYTES,
   routes: {
     "/": index,
 
@@ -287,7 +301,7 @@ const server = Bun.serve({
         try {
           return await proxy("/session", req, { method: "POST", body: "{}" });
         } catch (err) {
-          console.warn("session handshake failed:", err);
+          console.warn("session handshake failed:", err instanceof Error ? err.name : "Error");
           return Response.json({ error: "Speech service unreachable." }, { status: 502 });
         }
       },
@@ -312,10 +326,12 @@ const server = Bun.serve({
       },
     },
 
-    // Client flight recorder: browser-side events land in the server log.
+    // Log only an allowlisted-length event tag; never persist arbitrary client trace data.
     "/api/trace": {
-      POST: async (req) => {
-        console.log("[trace]", await req.text().catch(() => ""));
+      POST: (req) => {
+        const rawTag = req.headers.get("X-Trace-Tag") ?? "unknown";
+        const tag = /^[a-z0-9_.-]{1,64}$/i.test(rawTag) ? rawTag : "invalid";
+        console.log(`[trace] ${tag}`);
         return Response.json({ ok: true });
       },
     },
@@ -327,9 +343,22 @@ const server = Bun.serve({
         logReq("analyze-file", req);
         if (backendRouter.available()) return Response.json({ error: "Start a session to send files to the selected backend." }, { status: 409 });
         if (!UPSTREAM) return Response.json({ error: "Not configured." }, { status: 404 });
+        let body: unknown;
+        try {
+          body = await req.json();
+        } catch {
+          return Response.json({ error: "invalid upload JSON" }, { status: 400 });
+        }
+        const uploadCheck = inspectUploadPayload(body);
+        if (!uploadCheck.ok) {
+          return Response.json({ error: uploadCheck.error }, { status: uploadCheck.status });
+        }
+        // Per-kind caps are checked on encoded lengths before any backend
+        // decoding or forwarding; Bun's 90 MiB body ceiling is the earlier
+        // aggregate guard for declared and streamed bodies.
         return await proxy("/analyze-file", req, {
           method: "POST",
-          body: await req.text().catch(() => "{}"),
+          body: JSON.stringify(body),
         });
       },
     },
@@ -340,7 +369,7 @@ const server = Bun.serve({
       POST: async (req) => {
         logReq("shot", req);
         try {
-          const body = await req.json();
+          const body = await req.json() as { png?: unknown };
           const data = String(body?.png ?? "");
           const idx = data.indexOf("base64,");
           const b64 = idx >= 0 ? data.slice(idx + 7) : data;
@@ -394,7 +423,7 @@ const server = Bun.serve({
             const text = String(body?.text ?? "");
             if (!text.trim() || text.length > 4000) return Response.json({ error: "invalid text" }, { status: 400 });
             entry = { text };
-            summary = text.slice(0, 70);
+            summary = `${text.length} characters`;
           } else if (action === "gesture") {
             const gesture = String(body?.gesture ?? "");
             const duration = body?.duration ?? 2.5;
@@ -439,7 +468,7 @@ const server = Bun.serve({
           }
           writeFileSync(`${CONVO}/state.json`, JSON.stringify({ rev: rev + 1 }));
           appendFileSync(OUTBOX, JSON.stringify({ ts: new Date().toISOString(), rev: rev + 1, actor, action, ...entry }) + "\n");
-          console.log(`[convo] rev ${rev + 1} ${action} <- ${actor}: ${summary}`);
+          console.log(`[convo] rev ${rev + 1} ${action}: ${summary}`);
           return Response.json({ ok: true, revision: rev + 1 });
         } catch (e) {
           return Response.json({ error: String(e) }, { status: 400 });
@@ -461,7 +490,7 @@ const server = Bun.serve({
     "/rt": (req, server) => {
       logReq("rt-ws", req);
       if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-      if (server.upgrade(req, { data: {} })) return;
+      if (server.upgrade(req, { data: {} as unknown as undefined })) return;
       return new Response("WebSocket upgrade required", { status: 426 });
     },
 
@@ -480,8 +509,10 @@ const server = Bun.serve({
       POST: async (req) => {
         logReq("tunnel-send", req);
         if (!UPSTREAM_WS) return Response.json({ error: "UPSTREAM_WS not configured." }, { status: 502 });
-        const t = getTunnel(req.params.sid);
         const text = await req.text();
+        const uploadCheck = validateRealtimeUploadMessage(text);
+        if (!uploadCheck.ok) return Response.json({ error: uploadCheck.error }, { status: uploadCheck.status });
+        const t = getTunnel(req.params.sid);
         if (t.up && t.up.readyState === WebSocket.OPEN) t.up.send(text);
         else t.out.push(text);
         return Response.json({ ok: true });
@@ -515,29 +546,41 @@ const server = Bun.serve({
   },
 
   websocket: {
+    // Base64 expands the 64 MiB video cap to <86 MiB. Keep WS frames within
+    // the same aggregate ceiling as HTTP and enforce the per-kind caps below.
+    maxPayloadLength: MAX_REALTIME_MESSAGE_BYTES,
     open: (ws) => {
       // Dial the upstream s2s backend and bridge frames both ways.
+      const state = (ws as unknown as { data: { up?: WebSocket; pending?: (string | ArrayBuffer | Uint8Array)[] } }).data;
       const up = new WebSocket(UPSTREAM_WS);
       up.binaryType = "arraybuffer";
-      ws.data.up = up;
-      ws.data.pending = [];
+      state.up = up;
+      state.pending = [];
       up.addEventListener("open", () => {
-        for (const m of ws.data.pending ?? []) up.send(typeof m === "string" ? m : new TextDecoder().decode(m));
-        ws.data.pending = [];
+        for (const m of state.pending ?? []) up.send(typeof m === "string" ? m : new TextDecoder().decode(m));
+        state.pending = [];
       });
       up.addEventListener("message", (e) => ws.send(e.data));
       up.addEventListener("close", () => ws.close());
       up.addEventListener("error", () => ws.close());
     },
     message: (ws, msg) => {
-      const up = /** @type {WebSocket} */ (ws.data.up);
+      const state = (ws as unknown as { data: { up?: WebSocket; pending?: (string | ArrayBuffer | Uint8Array)[] } }).data;
+      const up = state.up;
       if (!up) return;
-      if (up.readyState === WebSocket.OPEN) up.send(typeof msg === "string" ? msg : new TextDecoder().decode(msg));
-      else (ws.data.pending ??= []).push(msg);
+      const text = typeof msg === "string" ? msg : new TextDecoder().decode(msg);
+      const uploadCheck = validateRealtimeUploadMessage(text);
+      if (!uploadCheck.ok) {
+        ws.close(uploadCheck.status === 413 ? 1009 : 1008, uploadCheck.error);
+        return;
+      }
+      if (up.readyState === WebSocket.OPEN) up.send(text);
+      else (state.pending ??= []).push(text);
     },
     close: (ws) => {
       try {
-        /** @type {WebSocket} */ (ws.data.up)?.close();
+        const state = (ws as unknown as { data: { up?: WebSocket } }).data;
+        state.up?.close();
       } catch {
         // already gone
       }
@@ -556,7 +599,7 @@ const server = Bun.serve({
 console.log(`gemma-avatar listening on ${server.url}`);
 console.log(
   UPSTREAM
-    ? `session backend: ${LOAD_BALANCER_URL ? "load balancer" : "session proxy"} (${UPSTREAM})`
+    ? `session backend: ${LOAD_BALANCER_URL ? "load balancer" : "session proxy"} configured`
     : BACKEND_ROUTER_KEY
       ? "session backend: router waiting for backend announcements"
       : "session backend: none — direct mode (or set BACKEND_ROUTER_KEY to enable announcements)",

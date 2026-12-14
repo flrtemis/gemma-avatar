@@ -2,10 +2,36 @@
 // POST /api/session (frontend proxy) -> connect_url -> HttpTunnelSocket
 // (the real shim from src/s2s/ws-tunnel.js) -> /rt-poll + /rt-send ->
 // frontend tunnel -> WS bridge -> demo backend -> reply quoting the file.
-import { HttpTunnelSocket } from "/home/user/gemma-avatar/src/s2s/ws-tunnel.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { HttpTunnelSocket } from "../../src/s2s/ws-tunnel.js";
 
-const BASE = "http://127.0.0.1:3000";
-const ORIGIN = "https://3000-iincsnl5c45rkt7z5tose.e2b.app";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const BASE = process.env.TEST_BASE || "http://127.0.0.1:3000";
+const ORIGIN = process.env.TEST_ORIGIN || new URL(BASE).origin;
+const S2S_BASE = process.env.TEST_S2S_BASE || "http://127.0.0.1:8765";
+function resolveProjectPath(value) {
+  return path.isAbsolute(value) ? value : path.resolve(ROOT, value);
+}
+const BACKEND_CONVO_DIR = process.env.TEST_BACKEND_CONVO_DIR;
+const INDEX_CONVO_DIR = process.env.TEST_INDEX_CONVO_DIR;
+if (!BACKEND_CONVO_DIR || !INDEX_CONVO_DIR) {
+  console.error("Set TEST_BACKEND_CONVO_DIR and TEST_INDEX_CONVO_DIR to an isolated shared directory before running this mutating E2E suite.");
+  process.exit(2);
+}
+const BACKEND_CONVO_ROOT = resolveProjectPath(BACKEND_CONVO_DIR);
+const INDEX_CONVO_ROOT = resolveProjectPath(INDEX_CONVO_DIR);
+if (BACKEND_CONVO_ROOT !== INDEX_CONVO_ROOT) {
+  console.error("The paired mock backend and index must share one isolated convo directory; pass the same path in both TEST_*_CONVO_DIR variables.");
+  process.exit(2);
+}
+if (BACKEND_CONVO_ROOT === path.resolve(ROOT, ".convo")) {
+  console.error("Refusing to mutate the repository .convo directory; use a temporary shared convo directory.");
+  process.exit(2);
+}
+const INBOX = path.join(BACKEND_CONVO_ROOT, "inbox.jsonl");
+const OUTBOX = path.join(BACKEND_CONVO_ROOT, "outbox.jsonl");
+const INDEX_KEY = path.join(INDEX_CONVO_ROOT, "key.txt");
 
 let pass = 0, fail = 0;
 const check = (name, cond, detail = "") => {
@@ -45,13 +71,12 @@ check("STANDALONE PAPERCLIP: silent receipt, no canned reply (zero filler)",
 // 1c) Trace endpoint swallows events (flight recorder channel)
 const tr = await fetch(`${BASE}/api/trace`, {
   method: "POST",
-  headers: { "Content-Type": "application/json", Origin: ORIGIN },
-  body: JSON.stringify({ tag: "selftest" }),
+  headers: { "X-Trace-Tag": "selftest", Origin: ORIGIN },
 });
 check("POST /api/trace -> 200", tr.status === 200);
 
 // 2) Drive the REAL HttpTunnelSocket against the in-sandbox equivalent URL
-async function tunnelSession(steps, base = "http://127.0.0.1:3000/api/rt") {
+async function tunnelSession(steps, base = `${BASE}/api/rt`) {
   const events = [];
   const sock = new HttpTunnelSocket(base);
   const done = new Promise((resolve) => {
@@ -134,7 +159,7 @@ const { result: r4, events: e4 } = await tunnelSession(
     { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text: "direct mode hello" }] } },
     { type: "response.create" },
   ],
-  "http://127.0.0.1:8765/v1/realtime",
+  `${S2S_BASE}/v1/realtime`,
 );
 const sc = e4.find((e) => e.type === "session.created");
 check("direct-mode tunnel: session.created announces demo_voice",
@@ -147,14 +172,12 @@ check("direct-mode tunnel: silent relay ack flows without any session POST",
 // .convo/outbox.jsonl are spoken as follow-up responses on live sessions.
 {
   const fs = await import("node:fs");
-  const INBOX = "/home/user/gemma-avatar/.convo/inbox.jsonl";
-  const OUTBOX = "/home/user/gemma-avatar/.convo/outbox.jsonl";
   const inboxRaw = fs.existsSync(INBOX) ? fs.readFileSync(INBOX, "utf8") : "";
   check("relay: uploaded file text reaches the agent inbox",
     inboxRaw.includes("BLUEBERRY-42"), "inbox lacks the upload");
 
   const events = [];
-  const sock = new HttpTunnelSocket("http://127.0.0.1:3000/api/rt");
+  const sock = new HttpTunnelSocket(`${BASE}/api/rt`);
   await new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("tunnel open timeout")), 8000);
     sock.addEventListener("open", () => { clearTimeout(t); resolve(); });
@@ -184,7 +207,7 @@ check("direct-mode tunnel: silent relay ack flows without any session POST",
 
   // 7) COMMON GROUND METHOD: observe + validated/revisioned agent actions.
   {
-    const key = fs.readFileSync("/home/user/gemma-avatar/.convo/key.txt", "utf8").trim();
+    const key = fs.readFileSync(INDEX_KEY, "utf8").trim();
     const st = await fetch(`${BASE}/api/convo-state`, { headers: { "X-Convo-Key": key } });
     const stJson = await st.json();
     check("convoctl observe: revision + events + presence",
@@ -295,16 +318,15 @@ check("direct-mode tunnel: silent relay ack flows without any session POST",
   const fs2 = await import("node:fs");
   const FP = ["BLUEBERRY-42", "hello there", "bad.zip", "direct mode hello",
     "RELAY SELF TEST", "CONVOCTL SELF TEST", "The secret code is"];
-  const inboxPath = "/home/user/gemma-avatar/.convo/inbox.jsonl";
   let scrubbed = 0;
   try {
-    const kept = fs2.readFileSync(inboxPath, "utf8").split("\n").filter(Boolean)
+    const kept = fs2.readFileSync(INBOX, "utf8").split("\n").filter(Boolean)
       .filter((l) => {
         const hit = FP.some((f) => l.includes(f));
         if (hit) scrubbed++;
         return !hit;
       });
-    fs2.writeFileSync(inboxPath, kept.length ? kept.join("\n") + "\n" : "");
+    fs2.writeFileSync(INBOX, kept.length ? kept.join("\n") + "\n" : "");
   } catch {
     /* no inbox yet */
   }

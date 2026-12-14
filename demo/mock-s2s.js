@@ -6,11 +6,9 @@
  *   POST /analyze-file  -> standalone upload analysis (session-less paperclip)
  * Upload handling mirrors _file_to_supported_parts in local_s2s_launcher.py.
  */
-const PORT = Number(process.env.PORT || 8765);
+import { classifyUpload, inspectUploadPayload, MAX_REALTIME_MESSAGE_BYTES, validateRealtimeUploadEvent } from "../src/upload-guards.js";
 
-// Keep in sync with text_exts in local_s2s_launcher.py
-const TEXT_EXTS = new Set([".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx",
-  ".json", ".yaml", ".yml", ".csv", ".html", ".css", ".sh"]);
+const PORT = Number(process.env.PORT || 8765);
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -34,9 +32,9 @@ fs.mkdirSync(CONVO_DIR, { recursive: true });
 function logInbox(entry) {
   try {
     fs.appendFileSync(INBOX, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
-    log(`inbox <- ${entry.kind}${entry.filename ? ` ${entry.filename}` : ""}: ${(entry.text ?? "").slice(0, 60)}…`);
+    log(`inbox <- ${entry.kind}`);
   } catch (e) {
-    log("inbox write failed:", e.message);
+    log("inbox write failed:", e?.name ?? "Error");
   }
 }
 
@@ -73,9 +71,7 @@ function decodeUpload(part) {
 }
 
 function fileToText(upload) {
-  const dot = upload.name.lastIndexOf(".");
-  const ext = dot >= 0 ? upload.name.slice(dot).toLowerCase() : "";
-  if (!upload.mime.startsWith("text/") && !TEXT_EXTS.has(ext)) return null;
+  if (classifyUpload(upload.name, upload.mime) !== "text") return null;
   let text = new TextDecoder("utf-8").decode(upload.data); // U+FFFD replaces bad bytes
   if (text.length > 16000) text = text.slice(0, 16000) + "\n\n[truncated]";
   return text;
@@ -117,7 +113,7 @@ function babbleB64(frames, phase) {
 function streamReply(ws, state, reply) {
   const rid = `resp_${Date.now()}`;
   const itemId = `item_${Date.now()}`;
-  log(`reply (${rid}): ${reply.slice(0, 100)}${reply.length > 100 ? "…" : ""}`);
+  log(`reply (${rid}): ${reply.length} characters`);
   ws.send(JSON.stringify({ type: "response.created", response: { id: rid, status: "in_progress", output: [] } }));
   ws.send(JSON.stringify({
     type: "response.output_item.added", response_id: rid, output_index: 0,
@@ -217,15 +213,15 @@ setInterval(() => {
       const toolArgs = obj.toolArgs && typeof obj.toolArgs === "object" && !Array.isArray(obj.toolArgs)
         ? obj.toolArgs : null;
       if (RELAY_TOOL_NAMES.has(obj.toolName) && toolArgs) {
-        log(`agent tool -> avatar: ${obj.toolName} ${JSON.stringify(toolArgs).slice(0, 100)}`);
+        log(`agent tool -> avatar: ${obj.toolName}`);
         for (const e of liveConns) emitToolCall(e.conn, obj.toolName, toolArgs);
       } else if (obj.action === "gesture" && typeof obj.gesture === "string") {
         // Compatibility with older outbox entries created before toolName/toolArgs.
         const args = { gesture: obj.gesture, duration: obj.duration ?? 2.5, mirror: obj.mirror ?? false };
-        log(`agent tool -> avatar: make_hand_gesture ${JSON.stringify(args)}`);
+        log("agent tool -> avatar: make_hand_gesture");
         for (const e of liveConns) emitToolCall(e.conn, "make_hand_gesture", args);
       } else if (typeof obj.text === "string" && obj.text.trim()) {
-        log(`agent reply -> speaking: ${obj.text.slice(0, 70)}…`);
+        log(`agent reply -> speaking (${obj.text.length} characters)`);
         for (const e of liveConns) {
           queueReply(e.state, obj.text);
           kick(e.state);
@@ -240,6 +236,7 @@ setInterval(() => {
 
 /** Shared per-message handling for the WS path and the HTTP tunnel path. */
 function handleClientMessage(conn, state, ev) {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev) || typeof ev.type !== "string") return;
   switch (ev.type) {
     case "session.update":
       conn.send(JSON.stringify({ type: "session.updated", session: ev.session ?? {} }));
@@ -248,16 +245,21 @@ function handleClientMessage(conn, state, ev) {
       const item = ev.item;
       if (item && item.role === "user") {
         state.items.push(item);
-        const kinds = (item.content ?? []).map((p) => p.type).join(",");
+        const content = Array.isArray(item.content) ? item.content : [];
+        const allowedTypes = new Set(["input_text", "input_file", "input_image", "input_audio"]);
+        const kinds = content.map((part) =>
+          allowedTypes.has(part?.type) ? part.type : "other",
+        ).join(",").slice(0, 128);
         log(`item.create: role=user parts=[${kinds}]`);
         // Relay what was said (and any attached file's text) to the agent.
-        for (const p of item.content ?? []) {
-          if (p.type === "input_text" && p.text) {
-            logInbox({ kind: "text", text: String(p.text) });
-          } else if (p.type === "input_file") {
-            const up = decodeUpload(p);
+        for (const part of content) {
+          if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+          if (part.type === "input_text" && typeof part.text === "string" && part.text) {
+            logInbox({ kind: "text", text: part.text });
+          } else if (part.type === "input_file") {
+            const up = decodeUpload(part);
             const ftext = up ? fileToText(up) : null;
-            logInbox({ kind: "file", filename: up?.name ?? String(p.filename ?? "upload"),
+            logInbox({ kind: "file", filename: up?.name ?? "upload",
               text: ftext ?? "(binary or unreadable)" });
           }
         }
@@ -272,7 +274,7 @@ function handleClientMessage(conn, state, ev) {
       break;
     }
     default:
-      log("ignore", ev.type);
+      log("ignore unrecognized client event");
   }
 }
 
@@ -299,7 +301,7 @@ function tunnelSession(sid) {
     t.conn = { send: (s) => { if (!t.ended) t.outbox.push(s); } };
     tunnels.set(sid, t);
     t.outbox.push(SESSION_CREATED(`demo-${sid}`));
-    log(`tunnel[${sid}]: opened`);
+    log("HTTP tunnel opened");
     liveConns.add({ conn: t.conn, state: t.state });
   }
   return t;
@@ -313,14 +315,19 @@ function tunnelHttp(req, url) {
     return Response.json({ messages: t.outbox.splice(0), ended: t.ended }, { headers: CORS });
   }
   if (req.method === "POST") {
-    return req.json().catch(() => ({})).then((ev) => {
+    return req.text().then((raw) => {
+      let ev;
+      try { ev = JSON.parse(raw); }
+      catch { return Response.json({ error: "invalid realtime message" }, { status: 400, headers: CORS }); }
+      const uploadCheck = validateRealtimeUploadEvent(ev);
+      if (!uploadCheck.ok) return Response.json({ error: uploadCheck.error }, { status: uploadCheck.status, headers: CORS });
       if (!t.ended) handleClientMessage(t.conn, t.state, ev);
       return Response.json({ ok: true }, { headers: CORS });
     });
   }
   if (req.method === "DELETE") {
     t.ended = true;
-    log(`tunnel[${m[1]}]: closed`);
+    log("HTTP tunnel closed");
     for (const e of liveConns) if (e.conn === t.conn) liveConns.delete(e);
     setTimeout(() => tunnels.delete(m[1]), 30000);
     return Response.json({ ok: true }, { headers: CORS });
@@ -331,6 +338,7 @@ function tunnelHttp(req, url) {
 Bun.serve({
   port: PORT,
   hostname: "0.0.0.0",
+  maxRequestBodySize: MAX_REALTIME_MESSAGE_BYTES,
   fetch(req, server) {
     const url = new URL(req.url);
     if (url.pathname === "/v1/realtime" && server.upgrade(req)) return;
@@ -339,29 +347,34 @@ Bun.serve({
     if (tunneled) return tunneled;
     if (url.pathname === "/session" && req.method === "POST") {
       const grant = grantFor();
-      log("POST /session ->", grant.connect_url);
+      log("POST /session -> granted");
       return Response.json(grant, { headers: CORS });
     }
     if (url.pathname === "/analyze-file" && req.method === "POST") {
-      return req.json().catch(() => ({})).then((body) => {
+      return req.json().then((body) => {
+        const uploadCheck = inspectUploadPayload(body);
+        if (!uploadCheck.ok) return Response.json({ error: uploadCheck.error }, { status: uploadCheck.status, headers: CORS });
         // Relay the attachment (with its text) to the agent; zero filler —
         // the only spoken reply will be the handler's own words.
-        const up = decodeUpload({ filename: body.filename, mime_type: body.mime_type, file_data: body.file_data });
+        const up = decodeUpload(body);
         const ftext = up ? fileToText(up) : null;
-        log(`POST /analyze-file -> ${body.filename} (relayed, zero-filler)`);
+        log("POST /analyze-file -> relayed");
         logInbox({ kind: "file", filename: body.filename ?? "upload", text: ftext ?? "(binary or unreadable)" });
         return Response.json({ received: true }, { headers: CORS });
-      });
+      }).catch(() => Response.json({ error: "invalid upload JSON" }, { status: 400, headers: CORS }));
     }
     if (url.pathname.startsWith("/queue/")) {
       const grant = grantFor();
       if (req.method === "DELETE") return Response.json({ ok: true }, { headers: CORS });
-      log("GET /queue ->", grant.connect_url);
+      log("GET /queue -> granted");
       return Response.json(grant, { headers: CORS });
     }
     return Response.json({ ok: true, service: "demo-s2s", ws: "/v1/realtime", tunnel: "/v1/realtime-<sid>.json" }, { headers: CORS });
   },
   websocket: {
+    // Match the router's aggregate cap; per-file limits are checked before
+    // base64 decoding in both the realtime and standalone-upload paths.
+    maxPayloadLength: MAX_REALTIME_MESSAGE_BYTES,
     open(ws) {
       ws.data = { items: [], appends: 0, busy: false, pendingReplies: [] };
       log("ws: client connected");
@@ -371,6 +384,11 @@ Bun.serve({
     message(ws, msg) {
       let ev;
       try { ev = JSON.parse(typeof msg === "string" ? msg : new TextDecoder().decode(msg)); } catch { return; }
+      const uploadCheck = validateRealtimeUploadEvent(ev);
+      if (!uploadCheck.ok) {
+        ws.close(uploadCheck.status === 413 ? 1009 : 1008, uploadCheck.error);
+        return;
+      }
       handleClientMessage(ws, ws.data, ev);
     },
     close(ws) {

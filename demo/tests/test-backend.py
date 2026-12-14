@@ -3,13 +3,16 @@ including the exact wire payload produced by the real JS sendUserFile()."""
 import base64
 import json
 import logging
+import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 logging.basicConfig(level=logging.CRITICAL)  # keep output clean
-src = Path("/home/user/gemma-avatar/local_s2s_launcher.py").read_text()
+ROOT = Path(__file__).resolve().parents[2]
+src = (ROOT / "local_s2s_launcher.py").read_text(encoding="utf-8")
 
 def slice_between(a: str, b: str) -> str:
     i = src.index(a)
@@ -23,7 +26,7 @@ ns: dict = {
     "_video_audio_to_transcript": lambda upload: "",
     "_video_to_frame_data_urls": lambda upload: [],
 }
-exec(slice_between("@dataclass", "def _workspace_tmp_dir"), ns)
+exec(slice_between("_UPLOAD_LIMITS_BYTES", "def _workspace_tmp_dir"), ns)
 exec(slice_between("def _file_to_supported_parts", "def _normalize_conversation_item_create"), ns)
 exec(slice_between("def _normalize_conversation_item_create", "def _patched_parse_client_event"), ns)
 print("[setup] extracted REAL _DecodedUpload/_decode_upload_payload/_file_to_supported_parts/_normalize_conversation_item_create from local_s2s_launcher.py")
@@ -54,6 +57,14 @@ out = parts(input_file_part("README.md", b"# Title", "text/plain"))  # our empty
 check("fallback text/plain .md -> contents delivered",
       out and out[0]["type"] == "input_text" and out[0]["text"].endswith("# Title"), repr(out))
 
+out = parts({"type": "input_file", "filename": "unpadded.txt", "mime_type": "text/plain", "file_data": "QUI"})
+check("valid unpadded base64 is normalized before strict decoding",
+      out and out[0]["type"] == "input_text" and out[0]["text"].endswith("\nAB"), repr(out))
+
+out = parts(input_file_part("too-large.txt", b"x" * (1024 * 1024 + 1), "text/plain"))
+check("server rejects text uploads above 1 MiB before processing",
+      out and out[0]["type"] == "input_text" and "text file exceeds the 1 MiB limit" in out[0]["text"], repr(out))
+
 out = parts(input_file_part("data.json", b'{"a": 1}', "application/json"))  # accepted via ext
 check("application/json .json -> contents delivered via extension",
       out and out[0]["type"] == "input_text" and out[0]["text"].endswith('{"a": 1}'), repr(out))
@@ -74,8 +85,8 @@ check("image/png -> input_image data URL (unchanged)",
       out and out[0]["type"] == "input_image" and out[0]["image_url"] == f"data:image/png;base64,{png}", repr(out))
 
 out = parts(input_file_part("archive.zip", b"PK", "application/zip"))
-check("unknown binary -> metadata-only text (unchanged backend behavior)",
-      out and out[0]["type"] == "input_text" and "PK" not in out[0]["text"] and "2 bytes" in out[0]["text"], repr(out))
+check("unsupported binary type is rejected without processing contents",
+      out and out[0]["type"] == "input_text" and "Upload rejected" in out[0]["text"] and "2 bytes" not in out[0]["text"], repr(out))
 
 out = parts(input_file_part("clip.mp4", b"\x00\x00\x00\x18ftyp", "video/mp4"))
 check("video branch still routes (stubbed decoder -> graceful notice)",
@@ -85,7 +96,8 @@ out = parts({"type": "input_file", "filename": "x.txt"})  # no file_data
 check("missing file_data -> empty parts, no crash", out == [], repr(out))
 
 # ---- END-TO-END: real JS sendUserFile payload -> real Python normalizer ----
-payload = json.loads(Path("/tmp/gemma-tests/ws_payload.json").read_text())
+temp_root = Path(os.environ.get("GEMMA_TEST_TMPDIR") or tempfile.gettempdir())
+payload = json.loads((temp_root / "gemma-tests" / "ws_payload.json").read_text(encoding="utf-8"))
 original = json.loads(json.dumps(payload))  # deep copy
 out = normalize(payload)
 content = out["item"]["content"]

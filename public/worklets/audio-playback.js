@@ -8,12 +8,15 @@
  *
  *   main -> worklet:
  *     { kind: "config", inputRate: 24000 }              one-shot at startup
- *     { kind: "audio", samples: Float32Array }          (transferable) per chunk
- *     { kind: "clear" }                                 wipe queue (barge-in)
+ *     { kind: "audio", samples: Float32Array, responseId }  (transferable) per chunk
+ *     { kind: "clear" }                                     wipe queue (barge-in)
+ *     { kind: "finish-response", responseId, cancelled }    resolve playback status
  *
  *   worklet -> main:
- *     { kind: "stats", queuedMs, played }               every ~250 ms
- *     { kind: "underrun" }                              every time the queue
+ *     { kind: "stats", queuedMs, played }                   every ~250 ms
+ *     { kind: "response-started", responseId }              first non-silent output sample
+ *     { kind: "response-audibility", responseId, played }   finish-response result
+ *     { kind: "underrun" }                                  every time the queue
  *                                                      runs dry mid-playback
  *
  * Underrun strategy: output silence. We do NOT hold the last sample (that
@@ -34,6 +37,8 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
     this._readIdx = 0;
     this._fracPos = 0;
     this._playing = false;
+    this._playedResponses = new Set();
+    this._finishWaiters = new Set();
     this._framesSinceStats = 0;
     this._totalPlayed = 0;
     this._fadeIn = 0;
@@ -52,7 +57,10 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
           break;
         case "audio":
           if (data.samples instanceof Float32Array && data.samples.length > 0) {
-            this._queue.push(data.samples);
+            this._queue.push({
+              samples: data.samples,
+              responseId: typeof data.responseId === "string" ? data.responseId : "",
+            });
             if (!this._playing) {
               this._playing = true;
               this._fadeIn = FADE_FRAMES;
@@ -60,26 +68,61 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
             }
           }
           break;
-        case "clear":
+        case "clear": {
           this._queue.length = 0;
           this._readIdx = 0;
           this._fracPos = 0;
           this._fadeOut = FADE_FRAMES;
+          for (const responseId of [...this._finishWaiters]) {
+            this._reportResponseAudibility(responseId, this._playedResponses.has(responseId));
+          }
           break;
+        }
+        case "finish-response": {
+          const responseId = typeof data.responseId === "string" ? data.responseId : "";
+          if (!responseId) break;
+          const cancelled = data.cancelled === true;
+          if (cancelled) this._removeResponseAudio(responseId);
+          const played = this._playedResponses.has(responseId);
+          const queued = this._queue.some((entry) => entry.responseId === responseId);
+          if (played || cancelled || !queued) {
+            this._reportResponseAudibility(responseId, played);
+          } else {
+            this._finishWaiters.add(responseId);
+          }
+          break;
+        }
       }
     };
   }
 
+  _reportResponseAudibility(responseId, played) {
+    this._finishWaiters.delete(responseId);
+    this._playedResponses.delete(responseId);
+    this.port.postMessage({ kind: "response-audibility", responseId, played });
+  }
+
+  _removeResponseAudio(responseId) {
+    if (!this._queue.some((entry) => entry.responseId === responseId)) return;
+    const removedHead = this._queue[0]?.responseId === responseId;
+    this._queue = this._queue.filter((entry) => entry.responseId !== responseId);
+    if (removedHead) {
+      this._readIdx = 0;
+      this._fracPos = 0;
+      if (this._queue.length === 0) this._fadeOut = FADE_FRAMES;
+    }
+  }
+
   _queuedSamples() {
     let total = -this._readIdx;
-    for (const buf of this._queue) total += buf.length;
+    for (const entry of this._queue) total += entry.samples.length;
     return Math.max(0, total);
   }
 
   /** Linear-interp read at the current fractional position. */
   _readInterpolated() {
     if (this._queue.length === 0) return null;
-    const head = this._queue[0];
+    const head = this._queue[0].samples;
     const idx = this._readIdx;
     const frac = this._fracPos;
 
@@ -88,7 +131,7 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
     if (idx + 1 < head.length) {
       b = head[idx + 1];
     } else if (this._queue.length > 1) {
-      b = this._queue[1][0];
+      b = this._queue[1].samples[0];
     } else {
       b = a;
     }
@@ -102,9 +145,14 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
       this._fracPos -= 1;
       this._readIdx += 1;
     }
-    while (this._queue.length > 0 && this._readIdx >= this._queue[0].length) {
-      this._readIdx -= this._queue[0].length;
+    while (this._queue.length > 0 && this._readIdx >= this._queue[0].samples.length) {
+      const consumedResponseId = this._queue[0].responseId;
+      this._readIdx -= this._queue[0].samples.length;
       this._queue.shift();
+      if (consumedResponseId && this._finishWaiters.has(consumedResponseId) &&
+          !this._queue.some((entry) => entry.responseId === consumedResponseId)) {
+        this._reportResponseAudibility(consumedResponseId, this._playedResponses.has(consumedResponseId));
+      }
     }
   }
 
@@ -116,6 +164,7 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
 
     for (let i = 0; i < out.length; i++) {
       let sample = 0;
+      let responseId = "";
 
       if (this._playing) {
         const v = this._readInterpolated();
@@ -129,6 +178,7 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
             this.port.postMessage({ kind: "underrun" });
           }
         } else {
+          responseId = this._queue[0]?.responseId ?? "";
           sample = v;
           this._lastSample = v;
           this._advance();
@@ -149,6 +199,13 @@ class AudioPlaybackProcessor extends AudioWorkletProcessor {
           }
         }
 
+        if (responseId && Math.abs(sample) > 1e-4 && !this._playedResponses.has(responseId)) {
+          this._playedResponses.add(responseId);
+          this.port.postMessage({ kind: "response-started", responseId });
+          if (this._finishWaiters.has(responseId)) {
+            this._reportResponseAudibility(responseId, true);
+          }
+        }
         this._totalPlayed += 1;
       }
 

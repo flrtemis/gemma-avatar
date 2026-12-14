@@ -2,8 +2,10 @@
 // POST /api/session through the frontend proxy, dial the granted WS URL's
 // in-sandbox equivalent (/rt bridge), upload a text file, expect a reply
 // that quotes its contents.
-const BASE = "http://127.0.0.1:3000";
-const ORIGIN = "https://3000-iincsnl5c45rkt7z5tose.e2b.app"; // as the preview browser sends
+const BASE = process.env.TEST_BASE || "http://127.0.0.1:3000";
+const BASE_URL = new URL(BASE);
+const ORIGIN = process.env.TEST_ORIGIN || BASE_URL.origin;
+const WS_BASE = `${BASE_URL.protocol === "https:" ? "wss:" : "ws:"}//${BASE_URL.host}`;
 
 let pass = 0, fail = 0;
 const check = (name, cond, detail = "") => {
@@ -25,7 +27,7 @@ check("grant has the relative tunnel connect_url (/api/rt)",
 
 // 2) Dial the same path the browser would — through the /rt bridge
 // (browser: wss://3000-…e2b.app/rt; sandbox: ws://127.0.0.1:3000/rt)
-const ws = new WebSocket("ws://127.0.0.1:3000/rt");
+const ws = new WebSocket(`${WS_BASE}/rt`);
 const events = [];
 const done = new Promise((resolve) => {
   const timer = setTimeout(() => resolve("timeout"), 15000);
@@ -84,7 +86,7 @@ check("silent response.done is completed with empty output",
   JSON.stringify(doneEv?.response));
 
 // 3) Typed-message path (prompt box)
-const ws2 = new WebSocket("ws://127.0.0.1:3000/rt");
+const ws2 = new WebSocket(`${WS_BASE}/rt`);
 const events2 = [];
 const done2 = new Promise((resolve) => {
   const timer = setTimeout(() => resolve("timeout"), 15000);
@@ -106,25 +108,31 @@ const t2 = events2.filter((e) => e.type === "response.audio_transcript.delta").m
 check("ZERO FILLER: typed message stays silent (relayed only)", t2 === "", t2);
 ws2.close();
 
-// 4) Regression: empty/invalid uploads don't crash the mock
-const ws3 = new WebSocket("ws://127.0.0.1:3000/rt");
-const events3 = [];
-const done3 = new Promise((resolve) => {
-  const timer = setTimeout(() => resolve("timeout"), 15000);
-  ws3.addEventListener("message", (e) => {
-    const ev = JSON.parse(e.data);
-    events3.push(ev);
-    if (ev.type === "response.done") { clearTimeout(timer); resolve("done"); }
+// 4) Malformed uploads are rejected cleanly at the realtime boundary.
+const ws3 = new WebSocket(`${WS_BASE}/rt`);
+const rejected = new Promise((resolve) => {
+  const timer = setTimeout(() => resolve(null), 8000);
+  ws3.addEventListener("close", (event) => {
+    clearTimeout(timer);
+    resolve({ code: event.code, reason: event.reason });
+  });
+  ws3.addEventListener("error", () => {
+    clearTimeout(timer);
+    resolve(null);
   });
 });
-await new Promise((r) => ws3.addEventListener("open", r, { once: true }));
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error("invalid-upload socket open timeout")), 8000);
+  ws3.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+  ws3.addEventListener("error", () => { clearTimeout(timer); reject(new Error("invalid-upload socket error")); }, { once: true });
+});
 ws3.send(JSON.stringify({ type: "session.update", session: {} }));
 ws3.send(JSON.stringify({
   type: "conversation.item.create",
-  item: { type: "message", role: "user", content: [{ type: "input_file", filename: "bad.zip", file_data: "not-base64!!!", mime_type: "application/zip" }] },
+  item: { type: "message", role: "user", content: [{ type: "input_file", filename: "bad.txt", file_data: "not-base64!!!", mime_type: "text/plain" }] },
 }));
-ws3.send(JSON.stringify({ type: "response.create" }));
-check("binary/garbage upload handled gracefully", (await done3) === "done");
+const closeInfo = await rejected;
+check("malformed upload is rejected with policy close code 1008", closeInfo?.code === 1008, JSON.stringify(closeInfo));
 ws3.close();
 
 ws.close();

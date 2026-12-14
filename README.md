@@ -45,13 +45,18 @@ Face's speech-to-speech backend: mic PCM16 @ 16 kHz goes up as
   The s2s playback worklet is routed into TalkingHead's audio graph
   (`audioAnalyzerNode → audioSpeechGainNode → reverb → speakers`) and HeadAudio
   taps the speech gain node.
-- **The model plays the avatar** — three function tools are declared to the
-  backend: `set_mood`, `make_hand_gesture`, `make_facial_expression`. Gemma
-  calls them mid-conversation (smiles when greeting, shrugs when unsure,
-  thumbs-up when agreeing).
+- **The model plays the avatar** — six function tools are declared to the
+  backend: `set_mood`, `set_idle_style`, `look_at`, `make_hand_gesture`,
+  `make_facial_expression`, and `get_avatar_state`. Gemma calls them
+  mid-conversation (smiles when greeting, shrugs when unsure, thumbs-up when
+  agreeing).
 - **Choreography** — client statuses drive presence: the avatar makes eye
   contact when you start talking, gestures with its hands on new utterances,
   and barge-in clears the playback buffer so the mouth settles instantly.
+- **Pointer attention** — with no conversation running, her eyes follow your
+  cursor and a tap on the stage makes a hand reach toward that point (real
+  pointer events + the engine's ray cast; never camera sensing — see
+  [ATTENTION.md](ATTENTION.md)).
 
 ## Run it
 
@@ -78,6 +83,17 @@ The local launchers now default to `http://127.0.0.1:11434` for Ollama, prefer `
 the full loop without a microphone — trigger a reply from the console with
 `getClient().requestResponse()`).
 
+The TTS stage is swappable — pick the engine at startup with `TTS_ENGINE`:
+
+```bash
+./run-all-local.sh                                    # default Qwen3-TTS voice
+TTS_ENGINE=xtts XTTS_VOICE_DIR="$HOME/voices/my-voice" ./run-all-local.sh
+```
+
+`TTS_ENGINE=xtts` loads your own Coqui XTTS-v2 fine-tune (`model.pth`,
+`config.json`, `vocab.json` + reference clip). See **[TTS-XTTS.md](TTS-XTTS.md)**
+for the voice-folder layout, install steps, tuning knobs and troubleshooting.
+
 ## Layout
 
 ```
@@ -85,6 +101,7 @@ index.ts                    Bun server: HTML import + /api/session proxy + stati
 index.html                  App shell (avatar hero, caption, subtitles, settings)
 src/app.js                  Session wiring, tool executor, UI state
 src/avatar.js               AvatarStage: TalkingHead + HeadAudio + choreography
+src/attention.js            Pointer attention: throttled gaze + tap-to-reach input policy
 src/s2s/s2s-ws-client.js    Realtime WS client (vendored from the Space; orb removed,
                             injectable output node + worklet base URL + shared-ctx close)
 src/s2s/codec.js            PCM/base64 + transcript helpers (vendored, unchanged)
@@ -92,6 +109,7 @@ src/vendor/headaudio.min.mjs  HeadAudio node class (bundled)
 public/worklets/            mic-capture + audio-playback AudioWorklets (vendored, unchanged)
 public/vendor/              HeadAudio worklet processor + viseme model (runtime-loaded)
 public/avatars/brunette.glb Default avatar (Ready Player Me; CC BY-NC 4.0 — non-commercial)
+                            Size and verification: AVATAR_ASSETS.md
 ```
 
 ## Notes
@@ -115,8 +133,8 @@ public/avatars/brunette.glb Default avatar (Ready Player Me; CC BY-NC 4.0 — no
 The last 2 commands, as well as their output, are shown below as proof it runs successfully:
 
 ```ansi
-(base) l3ung@DESKTOP-D23P7Q4:~$ cd gemma-avatar
-(base) l3ung@DESKTOP-D23P7Q4:~/gemma-avatar$ OLLAMA_MODEL=gemma4:31b PATH="$HOME/.bun/bin:$PATH" ./run-all-local.sh
+(base) YourName@YOUR-PC:~$ cd gemma-avatar
+(base) YourName@YOUR-PC:~/gemma-avatar$ OLLAMA_MODEL=gemma4:31b PATH="$HOME/.bun/bin:$PATH" ./run-all-local.sh
 ============================================================
  Starting Local Gemma Avatar Stack
 ============================================================
@@ -128,9 +146,9 @@ Checking model availability: gemma4:31b...
 Ollama is ready for local Gemma inference.
 2/3 Starting Speech-to-Speech Realtime Pipeline...
 Waiting for models to initialize...
-Activating virtualenv at /home/l3ung/venvs/gemma-avatar-s2s...
-Using local GGUF TTS assets from /home/l3ung/gemma-avatar/models/qwen3-tts-gguf
-Using cached local Qwen3-TTS snapshot: /home/l3ung/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe
+Activating virtualenv at /home/YourName/venvs/gemma-avatar-s2s...
+Using local GGUF TTS assets from /home/YourName/gemma-avatar/models/qwen3-tts-gguf
+Using cached local Qwen3-TTS snapshot: /home/YourName/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe
 Starting speech-to-speech server on ws://127.0.0.1:8765/v1/realtime...
 LLM Model: gemma4:31b | LLM Endpoint: http://127.0.0.1:11434/v1 | Timeout: 300s | TTS Backend: torch
 3/3 Starting Gemma Avatar Frontend...
@@ -141,12 +159,12 @@ gemma-avatar listening on http://localhost:3000/
 session backend: none — direct mode (set LOAD_BALANCER_URL or SESSION_PROXY_URL)
 DeepFilterNet not available for audio enhancement: No module named 'df'
 [nltk_data] Downloading package averaged_perceptron_tagger_eng to
-[nltk_data]     /home/l3ung/nltk_data...
+[nltk_data]     /home/YourName/nltk_data...
 [nltk_data]   Package averaged_perceptron_tagger_eng is already up-to-
 [nltk_data]       date!
-Using cache found in /home/l3ung/.cache/torch/hub/snakers4_silero-vad_master
+Using cache found in /home/YourName/.cache/torch/hub/snakers4_silero-vad_master
 2026-09-29 15:00:35,731 - speech_to_speech.STT.parakeet_tdt_handler - INFO - Loading Parakeet TDT model: nvidia/parakeet-tdt-0.6b-v3 on cuda
-/home/l3ung/venvs/gemma-avatar-s2s/lib/python3.13/site-packages/torch/nn/modules/rnn.py:1164: UserWarning: RNN module weights are not part of single contiguous chunk of memory. This means they need to be compacted at every call, possibly greatly increasing memory usage. To compact weights again call flatten_parameters(). (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cudnn/RNN.cpp:1479.)
+/home/YourName/venvs/gemma-avatar-s2s/lib/python3.13/site-packages/torch/nn/modules/rnn.py:1164: UserWarning: RNN module weights are not part of single contiguous chunk of memory. This means they need to be compacted at every call, possibly greatly increasing memory usage. To compact weights again call flatten_parameters(). (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cudnn/RNN.cpp:1479.)
   result = _VF.lstm(
 2026-09-29 15:00:45,824 - speech_to_speech.STT.parakeet_tdt_handler - INFO - nano-parakeet model loaded successfully on cuda
 2026-09-29 15:00:45,824 - speech_to_speech.STT.parakeet_tdt_handler - INFO - Live transcription enabled for Parakeet TDT (nano_parakeet)
@@ -155,8 +173,8 @@ Using cache found in /home/l3ung/.cache/torch/hub/snakers4_silero-vad_master
 2026-09-29 15:00:45,927 - speech_to_speech.LLM.chat_completions_language_model - INFO - Warming up ChatCompletionsApiModelHandler
 2026-09-29 15:01:37,540 - httpx - INFO - HTTP Request: POST http://127.0.0.1:11434/v1/chat/completions "HTTP/1.1 200 OK"
 2026-09-29 15:01:37,711 - speech_to_speech.LLM.chat_completions_language_model - INFO - ChatCompletionsApiModelHandler:  warmed up! time: 51.782 s
-2026-09-29 15:01:37,842 - speech_to_speech.TTS.qwen3_tts_handler - INFO - Loading Qwen3-TTS model: /home/l3ung/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe via faster-qwen3-tts (torch backend)
-2026-09-29 15:01:38,088 - faster_qwen3_tts.model - INFO - Loading Qwen3-TTS model: /home/l3ung/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe
+2026-09-29 15:01:37,842 - speech_to_speech.TTS.qwen3_tts_handler - INFO - Loading Qwen3-TTS model: /home/YourName/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe via faster-qwen3-tts (torch backend)
+2026-09-29 15:01:38,088 - faster_qwen3_tts.model - INFO - Loading Qwen3-TTS model: /home/YourName/.cache/huggingface/hub/models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice/snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe
 
 /bin/sh: 1: sox: not found
 2026-09-29 15:01:41,808 - sox - WARNING - SoX could not be found!
@@ -495,12 +513,12 @@ ASSISTANT: Sounds good, it was nice talking with you!
 Shutting down gracefully...
 2026-09-29 15:10:28,131 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Cleaning up ParakeetTDTSTTHandler
 
-(base) l3ung@DESKTOP-D23P7Q4:~/gemma-avatar$ INFO:     Shutting down
+(base) YourName@YOUR-PC:~/gemma-avatar$ INFO:     Shutting down
 2026-09-29 15:10:28,219 - [pipeline 0] speech_to_speech.TTS.qwen3_tts_handler - INFO - Qwen3-TTS handler cleaned up
 INFO:     Waiting for application shutdown.
 INFO:     Application shutdown complete.
 INFO:     Finished server process [599]
 ✓ Pipeline stopped successfully
 ^C
-(base) l3ung@DESKTOP-D23P7Q4:~/gemma-avatar$
+(base) YourName@YOUR-PC:~/gemma-avatar$
 ```
